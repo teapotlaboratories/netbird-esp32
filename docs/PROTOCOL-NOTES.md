@@ -70,6 +70,14 @@ Compatible with NetBird's fork of pion/ice (`github.com/netbirdio/ice/v4`), as u
   A **new session ID** makes the remote peer recreate its ICE agent; a repeated offer with the same
   ID and credentials is ignored by it. The device starts a new session (new credentials and
   session ID, then an OFFER) only to retry after a failure.
+- **Retry a lost direct path at once.** The Go client's guard (`peer/guard/guard.go`) sends
+  new offers 0.8, 1.6 and 3.2 s after its ICE connection drops (three tries while the relay is
+  up, then hourly). Mobile networks change a phone's NAT mapping often, which kills a working
+  path; the device first waited 30 s and then backed off up to 600 s, so a phone stayed on the
+  relay for minutes. It now retries 1, 2 and 4 s after losing a path, then backs off.
+- **A peer may answer without ICE credentials.** A client with force-relay set (the mobile
+  apps' "Force relay connection", an MDM policy or `NB_FORCE_RELAY`) sends an empty payload
+  in its offer and answer: no direct path is attempted from either side.
 - Candidates are separate `Body{type=CANDIDATE (2), payload}` messages, payload as pion's
   `Marshal()`: `<foundation> 1 udp <priority> <ip> <port> typ host|srflx|prflx|relay
   [raddr <ip> rport <port>] ufrag <ufrag> cid <candidate ID>`, with or without a `candidate:`
@@ -166,6 +174,11 @@ All of these actually happened.
   fragment overflows the task stack with a few hundred empty frames from a hostile server.
 - Reset the WebSocket reassembly state for every new connection; a fragment left over from
   a dropped connection otherwise breaks every later handshake.
+- **One relay connection carries every relayed peer.** As an exit node the device pushes its
+  clients' traffic through the same relay connection as every other relayed peer. When that
+  connection stops sending (the upstream path breaks), the send queue fills and everything is
+  dropped, WireGuard handshakes included. Handshake messages (types 1-3) go to the front of the
+  queue and may use slots that data may not, so sessions renew as soon as the path moves again.
 
 ### HTTP/2 and gRPC
 
@@ -200,6 +213,9 @@ All of these actually happened.
 - **wireguard-lwip calls `ip_input()` directly** instead of `netif->input`, which bypasses
   an inbound filter installed on the netif. `vendor/wireguard-lwip/NBL-PATCH.diff` routes
   decrypted packets through `netif->input`, where the ACL runs.
+- **The TCP/IP task's stack is the limit for a routing peer.** lwIP's task forwards and NATs
+  every routed packet; as an exit node under load the default 4 KB stack had about 0.7 KB
+  left (`stack_tcpip` in the example's `/status`). The S3 example uses 6 KB.
 - **wireguard-lwip assumes IPv4-only lwIP.** With IPv6 enabled, `ip_addr_t` and
   `ip4_addr_t` are different types (see `NBL-PATCH.diff` and `ip_2_ip4()`).
 
@@ -270,6 +286,31 @@ reference backend (`CONFIG_NBL_H2_NGHTTP2`).
   keeps only one. `tools/nb_testenv.py` therefore creates one policy per protocol (ICMP,
   TCP 80).
 
+## Routes (dashboard)
+
+- **An exit node is applied automatically unless the route says otherwise.** A client selects
+  an exit node by itself when management marks it for auto-apply (`skip_auto_apply` false; the
+  REST API defaults to false when the field is missing). Every peer in the distribution group
+  then sends all its internet traffic through the device. Turn auto-apply off, or limit the
+  group, when testing.
+- **Several routing peers for one network:** a client picks one, by metric first and then
+  preferring peers it reaches directly. A device that peers only reach through the relay loses
+  to any directly connected routing peer of the same network.
+
+## Hardware tests (2026-12-08, ESP32-S3)
+
+- Direct path through three NATs (an isolated test access point, the home router, a mobile
+  carrier) to the NetBird app on a phone on mobile data: up 1.6 s after the answer.
+- Routing peer for the access point's subnet behind NAT: ICMP, TCP and UDP from other peers.
+- Exit node for the phone: over 300,000 packets forwarded, heap stable; recovered without a
+  restart when the upstream public address changed (VPN switched on). ICMP through that VPN
+  was dropped upstream, not by the device.
+- Switching that VPN on made every TLS connection to the NetBird server fail for up to about
+  4 minutes (read errors, deadline exceeded, select timeouts, also for the VPN host's own
+  uploads). Other peers lost the device meanwhile; it recovered by itself once the path was
+  stable. A capture showed full-size TCP segments passing without retransmission: no MTU
+  problem, so the TCP segment size stays at lwIP's default.
+
 ## Debugging
 
 - HTTP/2 frame trace (nghttp2 backend only): add `NBL_H2_TRACE=1` to
@@ -290,9 +331,10 @@ reference backend (`CONFIG_NBL_H2_NGHTTP2`).
 
 ## Open items
 
-1. More testing on real hardware: ESP32-S3, long-term runs, power saving, roaming.
-2. Foreign relay connections are untested on hardware (needs a second relay server).
-3. Port-range rules (need a reported version >= 0.48.0, which also turns on lazy
-   connections on remote peers; see the gate table).
+1. More testing on real hardware: long-term runs, power saving, roaming.
+2. Foreign relay connections and the fallback to the next home relay URL are untested on
+   hardware (needs a second relay server).
+3. Detect a relay connection whose sending has stalled (today only 35 s without anything
+   received ends it), and reboot after a long loss of all connectivity, for unattended devices.
 4. Many remote peers: a dynamic peer table, WireGuard peers activated only on demand.
 5. Optional: outbound filtering, IPv6 overlay, resolving NetBird DNS names.

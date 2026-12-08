@@ -34,6 +34,11 @@ menu "netbird-lite"
         int "Maximum number of inbound firewall rules"
         default 32
         range 4 256
+        help
+            Firewall entries kept from the network map, 24 bytes each. One NetBird policy can
+            expand to several entries (per peer, protocol and port range). Entries beyond the
+            limit are dropped with a warning in the log: traffic they would accept is then
+            refused, and if a dropped entry is a DROP rule, no inbound traffic passes.
 
     config NBL_ACL_ENFORCE
         bool "Filter inbound traffic according to NetBird policies"

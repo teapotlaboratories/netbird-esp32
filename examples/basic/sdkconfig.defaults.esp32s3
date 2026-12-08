@@ -11,7 +11,13 @@ CONFIG_SPIRAM_IGNORE_NOTFOUND=y
 CONFIG_SPIRAM_USE_MALLOC=y
 CONFIG_SPIRAM_TRY_ALLOCATE_WIFI_LWIP=y
 
-# With PSRAM the WireGuard peer table fits easily: room for 32 remote peers (a routing peer needs
-# one per client).
-CONFIG_NBL_MAX_PEERS=32
+# With PSRAM the WireGuard peer table fits easily: room for 64 remote peers (a routing peer needs
+# one per client) and 128 firewall entries (24 bytes each). A larger account's network map is cut
+# to these limits, with a warning in the log.
+CONFIG_NBL_MAX_PEERS=64
+CONFIG_NBL_MAX_RULES=128
 CONFIG_NBL_RELAY_CONNS=4
+
+# lwIP's task forwards and NATs every packet of a routing peer / exit node: as an exit node under
+# load the default 4 KB stack had only about 0.7 KB left (stack_tcpip in /status).
+CONFIG_LWIP_TCPIP_TASK_STACK_SIZE=6144

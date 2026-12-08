@@ -90,6 +90,8 @@ static const char *TAG = "nbl";
 #define ICE_SID_LEN 5                        /* NetBird's ICE session ID: 5 random bytes */
 #define ICE_RETRY_MIN_S 30                   /* a failed direct path: new ICE session after ... */
 #define ICE_RETRY_MAX_S 600
+#define ICE_QUICK_TRIES 3                    /* a lost direct path: new sessions after 1, 2, 4 s, */
+#define ICE_QUICK_FIRST_MS 1000              /* as the official client's guard does (0.8 s x 2^n) */
 #define STUN_REFRESH_US (120LL * 1000000)    /* server-reflexive address (and NAT mapping) refresh */
 #define STUN_RESOLVE_US (1800LL * 1000000)
 #define CAND_FIRST_US (300LL * 1000)         /* the peer creates its ICE agent from our offer first */
@@ -130,6 +132,8 @@ typedef struct {
     bool direct;         /* last seen path, for logging */
     int64_t ice_retry_us;
     int ice_retry_s;
+    int ice_quick;       /* quick new sessions left after a lost direct path */
+    int ice_quick_ms;
 } peer_t;
 
 static void peer_go_idle(peer_t *p);
@@ -1394,14 +1398,31 @@ static int ice_poll(int64_t now)
                 ESP_LOGI(TAG, "Peer %.8s: direct path %s:%u (%s)", p->key, ipbuf, st.port,
                          st.type == NBL_CAND_HOST ? "host" : st.type == NBL_CAND_SRFLX ? "srflx" : "prflx");
                 p->ice_retry_s = 0;
+                p->ice_quick = 0;
                 p->cand_sends = 0;
             } else {
                 ESP_LOGI(TAG, "Peer %.8s: direct path lost, using the relay", p->key);
+                /* the path worked a moment ago: the peer's NAT mapping probably changed (mobile
+                 * networks do that). Try again soon instead of waiting for the backoff. */
+                p->ice_retry_s = 0;
+                p->ice_quick = ICE_QUICK_TRIES;
+                p->ice_quick_ms = ICE_QUICK_FIRST_MS;
+                p->ice_retry_us = now + (int64_t)p->ice_quick_ms * 1000;
             }
             p->direct = st.direct;
         }
         direct += st.direct && p->up; /* a subset of peers_up, as documented */
         if (st.failed && !st.direct && can_offer && !p->idle && now >= p->ice_retry_us) {
+            if (p->ice_quick > 0) {
+                p->ice_quick--;
+                p->ice_quick_ms *= 2;
+                p->ice_retry_us = now + (int64_t)p->ice_quick_ms * 1000;
+                ESP_LOGI(TAG, "Peer %.8s: new ICE session after a lost path (%d more quick)", p->key,
+                         p->ice_quick);
+                ice_new_creds(p);
+                sig_send_body(p, signalexchange_Body_Type_OFFER);
+                continue;
+            }
             /* like the official client's guard: a new ICE session after a backoff */
             p->ice_retry_s = p->ice_retry_s ? p->ice_retry_s * 2 : ICE_RETRY_MIN_S;
             if (p->ice_retry_s > ICE_RETRY_MAX_S) {

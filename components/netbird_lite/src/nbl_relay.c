@@ -43,6 +43,7 @@ static const char *TAG = "nbl_relay";
 #define HOST_CAP 128
 #define URL_CAP 160
 #define TXQ_DEPTH 24
+#define TXQ_CTRL_RESERVE 4 /* slots only WireGuard handshake messages may use */
 #define TX_BUDGET 16                   /* packets sent per loop pass before RX gets its turn */
 #define IO_TIMEOUT_US (10 * 1000000LL) /* handshake, auth response, one blocked write */
 /* Upstream shared/relay/healthcheck: the server sends a health check every 25 s
@@ -854,8 +855,16 @@ int nbl_relay_send(int conn, const uint8_t dst_id[NBL_RELAY_ID_LEN], const uint8
         m.len = (uint16_t)(2 + NBL_RELAY_ID_LEN + len);
         m.buf = malloc(m.len);
     }
+    /* WireGuard handshake messages (initiation, response, cookie: types 1-3) keep every session
+     * alive and are tiny: they go first and may use the last slots. When a slow relay path backs
+     * up with forwarded traffic (exit node), dropping them would cut off the other peers. */
+    bool ctrl = len >= 4 && wg[0] >= 1 && wg[0] <= 3 && !wg[1] && !wg[2] && !wg[3];
+    if (m.buf && !ctrl && uxQueueSpacesAvailable(c->txq) <= TXQ_CTRL_RESERVE) {
+        free(m.buf);
+        m.buf = NULL;
+    }
     if (!m.buf || nbl_relay_build_transport(m.buf, m.len, dst_id, wg, len) < 0 ||
-        xQueueSend(c->txq, &m, 0) != pdTRUE) {
+        (ctrl ? xQueueSendToFront(c->txq, &m, 0) : xQueueSend(c->txq, &m, 0)) != pdTRUE) {
         free(m.buf);
         CNT_ADD(dropped, 1);
         return -1;
