@@ -21,6 +21,10 @@ All notable changes to this project are documented here. The format follows
   device, filtered by the route access policies, with lwIP NAPT for masquerading routes.
 - Passive lazy connections: `GO_IDLE` from a peer drops the session and stops offers; an offer
   from the peer or traffic for it reconnects.
+- `CONFIG_NBL_OFFLINE_REBOOT` (off by default): restart the chip after
+  `CONFIG_NBL_OFFLINE_REBOOT_MIN` (default 15) minutes without a network map and home relay, for
+  unattended devices; the period doubles after each such reboot (up to 8 times) until the device
+  is connected again.
 - ESP32-S3 example defaults: PSRAM, Wi-Fi/lwIP buffers in PSRAM, 64 peers, 128 firewall
   entries, and a 6 KB lwIP TCP/IP task stack for forwarding (4 KB left 0.7 KB as an exit node).
 
@@ -30,6 +34,8 @@ All notable changes to this project are documented here. The format follows
   and the account's DNS forwarder port is no longer held back.
 - `CONFIG_NBL_MAX_PEERS` allows up to 64 peers (was 8).
 - Unanswered offers back off from 15 s to 120 s.
+- Example: Wi-Fi is retried forever (`CONFIG_EXAMPLE_WIFI_CONN_MAX_RETRY`); `example_connect()`
+  gave up after 6 retries, leaving the device offline after a short Wi-Fi outage.
 - A lost direct path is retried after 1, 2 and 4 s (was 30 s, backing off to 600 s), like the
   official client's guard; a phone's mobile NAT mapping changes often.
 - Relay send queue: WireGuard handshake messages go first and may use the last slots, so a

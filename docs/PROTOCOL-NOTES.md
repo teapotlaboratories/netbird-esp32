@@ -213,6 +213,10 @@ All of these actually happened.
 - **wireguard-lwip calls `ip_input()` directly** instead of `netif->input`, which bypasses
   an inbound filter installed on the netif. `vendor/wireguard-lwip/NBL-PATCH.diff` routes
   decrypted packets through `netif->input`, where the ACL runs.
+- **`example_connect()` gives up.** ESP-IDF's example helper stops reconnecting Wi-Fi after
+  `CONFIG_EXAMPLE_WIFI_CONN_MAX_RETRY` failures (default 6, about 15 s) and never retries; at
+  boot it then makes `ESP_ERROR_CHECK(example_connect())` abort. The example sets the limit to
+  `INT_MAX`.
 - **The TCP/IP task's stack is the limit for a routing peer.** lwIP's task forwards and NATs
   every routed packet; as an exit node under load the default 4 KB stack had about 0.7 KB
   left (`stack_tcpip` in the example's `/status`). The S3 example uses 6 KB.
@@ -334,7 +338,7 @@ reference backend (`CONFIG_NBL_H2_NGHTTP2`).
 1. More testing on real hardware: long-term runs, power saving, roaming.
 2. Foreign relay connections and the fallback to the next home relay URL are untested on
    hardware (needs a second relay server).
-3. Detect a relay connection whose sending has stalled (today only 35 s without anything
-   received ends it), and reboot after a long loss of all connectivity, for unattended devices.
+3. Long-term run of an unattended device with `CONFIG_NBL_OFFLINE_REBOOT` (tested only with a
+   1-minute period and a 2-minute Wi-Fi outage).
 4. Many remote peers: a dynamic peer table, WireGuard peers activated only on demand.
 5. Optional: outbound filtering, IPv6 overlay, resolving NetBird DNS names.

@@ -3,11 +3,15 @@
 //
 //   Management (gRPC/HTTP2, NaCl box) -> login/sync -> peers, relay token, firewall rules
 //   Signal     (gRPC/HTTP2, NaCl box) -> offer/answer with remote peers
-//   Relay      (WebSocket over TLS)   -> WireGuard packets, no direct UDP path needed
+//   Relay      (WebSocket over TLS)   -> WireGuard packets when there is no direct path
+//   ICE/STUN   (CONFIG_NBL_DIRECT)    -> direct UDP paths to peers, on the WireGuard port
 //   WireGuard  (wireguard-lwip)       -> lwIP netif with the NetBird address
 //
-// Not included: ICE/STUN/TURN (all traffic goes through the relay), SSH, DNS, using routes of other
-// peers, Rosenpass, lazy connections, IPv6, SSO login (setup keys only).
+// Not included: TURN, SSH, DNS, using routes of other peers, Rosenpass, starting lazy connections
+// of our own, IPv6, SSO login (setup keys only).
+//
+// Unattended devices: CONFIG_NBL_OFFLINE_REBOOT (off by default) restarts the chip after a long
+// time without a network map and home relay.
 //
 // Routing peer (CONFIG_NBL_ROUTING, off by default): the device forwards traffic from other peers
 // to the IPv4 network routes management assigns to it, including 0.0.0.0/0 (exit node), filtered

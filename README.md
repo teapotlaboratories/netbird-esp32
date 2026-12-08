@@ -209,14 +209,30 @@ Limits:
   skipped and logged.
 - At most 8 served routes and `CONFIG_NBL_MAX_ROUTE_RULES` (default 16) route ACL entries;
   a route DROP rule that does not fit disables forwarding.
-- Every packet takes the relay path, so throughput is that of the relay (~1.2 Mbit/s and
+- Clients without a direct connection (`CONFIG_NBL_DIRECT`) go through the relay, whose single
+  TLS connection all relayed peers share: throughput is that of the relay (~1.2 Mbit/s and
   ~50 ms on an ESP32-C6). This is fine for reaching a few LAN devices or light traffic, but
   not for general browsing.
+- An exit node marked for auto-apply in the dashboard is used by every peer in its distribution
+  group, for all their internet traffic. Turn auto-apply off or narrow the group.
 - lwIP forwarding is global: the device may also forward between its other interfaces.
 - The NAPT table holds `IP_NAPT_MAX` (512) entries, allocated (about 16 KB: 512 x 32 bytes) when the first
   masqueraded route arrives.
 - `nbl_status_t` reports `routes`, `route_rules` and `fwd_pass` (forwarded packets). The
   example's `/status` page shows them.
+
+## Unattended devices
+
+For a device nobody can reach to power-cycle (a routing peer at a remote site):
+
+- `CONFIG_NBL_OFFLINE_REBOOT=y` (off by default), `CONFIG_NBL_OFFLINE_REBOOT_MIN` (default 15):
+  the chip restarts when it has gone that long without a network map and its home relay. The
+  client already retries every connection by itself; this catches what retrying cannot fix (a
+  wedged Wi-Fi driver, fragmented memory, a stuck task). The check runs in a timer outside the
+  client's task. After such a reboot the next one waits twice as long (up to 8 times) until the
+  device is connected again, and a rejected login (`NBL_FATAL`) never triggers it.
+- The example retries Wi-Fi forever (`CONFIG_EXAMPLE_WIFI_CONN_MAX_RETRY=2147483647`). ESP-IDF's
+  `example_connect()` otherwise gives up after 6 retries (about 15 s) and never tries again.
 
 ## Tuning
 
@@ -244,7 +260,9 @@ The settings, all in the example's `sdkconfig.defaults`:
 - ESP32-S3 (`examples/basic/sdkconfig.defaults.esp32s3`, applied automatically for that target):
   PSRAM on (octal; switch to `CONFIG_SPIRAM_MODE_QUAD` for quad-PSRAM modules) with
   `CONFIG_SPIRAM_TRY_ALLOCATE_WIFI_LWIP=y`, so Wi-Fi and lwIP buffers leave internal RAM to TLS,
-  WireGuard and, on a routing peer, NAPT. Boards without PSRAM still boot.
+  WireGuard and, on a routing peer, NAPT. Boards without PSRAM still boot. Also 64 peers, 128
+  firewall entries and a 6 KB lwIP thread stack (forwarding as an exit node under load left only
+  0.7 KB of 4 KB).
 - `CONFIG_EXAMPLE_WIFI_PS_NONE=y` (example option): Wi-Fi modem sleep delays every received
   packet by up to a beacon interval. Turn it off for battery-powered devices.
 

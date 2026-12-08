@@ -154,4 +154,23 @@ menu "netbird-lite"
         help
             Measured peak use is about 3.5 KB (TLS handshake to the relay).
 
+    config NBL_OFFLINE_REBOOT
+        bool "Reboot after a long loss of the NetBird connection"
+        default n
+        help
+            For devices nobody can reach to power-cycle. The client retries every connection by
+            itself; this catches what retrying cannot fix (a wedged Wi-Fi driver or network stack,
+            memory too fragmented for a new TLS session, a stuck task). A timer outside the
+            client's task restarts the chip (esp_restart) when the device has gone
+            NBL_OFFLINE_REBOOT_MIN minutes without a network map and its home relay. Not while the
+            login is rejected (NBL_FATAL): a reboot does not fix a setup key. After such a reboot
+            the next one waits twice as long (up to 8 times), until the device is connected
+            again, so a long internet outage costs a few reboots, not one every period.
+
+    config NBL_OFFLINE_REBOOT_MIN
+        int "Minutes without a connection before the reboot"
+        depends on NBL_OFFLINE_REBOOT
+        default 15
+        range 1 1440
+
 endmenu

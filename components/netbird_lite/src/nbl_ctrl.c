@@ -13,6 +13,7 @@
 #include "esp_random.h"
 #include "esp_sntp.h"
 #include "esp_system.h"
+#include "esp_attr.h"
 #include "esp_timer.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/queue.h"
@@ -199,6 +200,65 @@ static struct {
 static SemaphoreHandle_t s_st_mu;
 static nbl_status_t s_st_pub;
 static bool s_started;
+
+#if CONFIG_NBL_OFFLINE_REBOOT
+/* Offline reboot (CONFIG_NBL_OFFLINE_REBOOT): tick() stamps the last moment the device had a
+ * network map and its home relay; a timer outside the control task restarts the chip when the
+ * stamp gets too old, so a hung control task is caught too. The reboot count survives
+ * esp_restart() (RTC memory, not initialised at boot) and doubles the next period. */
+#define OFFLINE_MAGIC 0x6e626c72u
+static volatile uint32_t s_online_s; /* uptime (s) when last connected */
+static esp_timer_handle_t s_offline_timer;
+static RTC_NOINIT_ATTR uint32_t s_offline_magic, s_offline_reboots;
+
+static uint32_t uptime_s(void)
+{
+    return (uint32_t)(esp_timer_get_time() / 1000000);
+}
+
+static void offline_check(void *arg)
+{
+    (void)arg;
+    /* s_st_pub without the mutex: one aligned word, a stale value only delays the check */
+    if (s_st_pub.state == NBL_FATAL || s_st_pub.state == NBL_IDLE) {
+        s_online_s = uptime_s(); /* a rejected login is not fixed by a reboot */
+        return;
+    }
+    uint32_t n = s_offline_reboots < 3 ? s_offline_reboots : 3;
+    uint32_t limit = (uint32_t)CONFIG_NBL_OFFLINE_REBOOT_MIN * 60u << n;
+    uint32_t off = uptime_s() - s_online_s;
+    if (off >= limit) {
+        s_offline_reboots++;
+        ESP_LOGE(TAG, "No NetBird connection for %lu min: rebooting (offline reboot %lu)",
+                 (unsigned long)(off / 60), (unsigned long)s_offline_reboots);
+        esp_restart();
+    }
+}
+
+static void offline_start(void)
+{
+    if (s_offline_magic != OFFLINE_MAGIC || esp_reset_reason() != ESP_RST_SW) {
+        s_offline_magic = OFFLINE_MAGIC;
+        s_offline_reboots = 0;
+    } else if (s_offline_reboots) {
+        ESP_LOGW(TAG, "Started after offline reboot %lu: next one after %d min without a connection",
+                 (unsigned long)s_offline_reboots,
+                 CONFIG_NBL_OFFLINE_REBOOT_MIN << (s_offline_reboots < 3 ? s_offline_reboots : 3));
+    }
+    s_online_s = uptime_s();
+    const esp_timer_create_args_t a = {.callback = offline_check, .name = "nbl_offline"};
+    if (esp_timer_create(&a, &s_offline_timer) != ESP_OK ||
+        esp_timer_start_periodic(s_offline_timer, 30LL * 1000000) != ESP_OK) {
+        ESP_LOGE(TAG, "Offline reboot timer unavailable");
+    }
+}
+
+static void offline_mark_connected(void)
+{
+    s_online_s = uptime_s();
+    s_offline_reboots = 0;
+}
+#endif
 
 /* ============================== Helpers ============================== */
 
@@ -1637,6 +1697,11 @@ static void tick(void)
     C.st.peers_direct = ice_poll(now);
     C.st.relay_up = relay;
     C.st.relays = nbl_relay_count();
+#if CONFIG_NBL_OFFLINE_REBOOT
+    if (C.synced && relay) {
+        offline_mark_connected();
+    }
+#endif
     if (C.acl_pending && nbl_acl_set(C.acl_pending, (size_t)C.acl_pending_n) == ESP_OK) {
         C.st.acl_rules = C.acl_pending_n;
         free(C.acl_pending);
@@ -1850,6 +1915,9 @@ esp_err_t nbl_start(const nbl_config_t *cfg)
     }
     s_started = true; /* the relay task runs: there is no second start from here on */
     st_publish();
+#if CONFIG_NBL_OFFLINE_REBOOT
+    offline_start();
+#endif
     if (xTaskCreate(ctrl_task, "nbl_ctrl", CONFIG_NBL_CTRL_STACK, NULL, 5, &C.task) != pdPASS) {
         return ESP_ERR_NO_MEM;
     }
@@ -1859,6 +1927,11 @@ esp_err_t nbl_start(const nbl_config_t *cfg)
 void nbl_stop(void)
 {
     C.stop = true;
+#if CONFIG_NBL_OFFLINE_REBOOT
+    if (s_offline_timer) {
+        esp_timer_stop(s_offline_timer);
+    }
+#endif
     nbl_relay_stop();
 }
 
