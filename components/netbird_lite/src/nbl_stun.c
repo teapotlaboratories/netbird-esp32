@@ -219,7 +219,10 @@ int nbl_stun_parse(const uint8_t *buf, size_t len, nbl_stun_msg_t *m)
             return -1;
         }
         const uint8_t *v = buf + o + 4;
-        if (t == A_FINGERPRINT) {
+        if (t == NBL_STUN_PAIR_ID) { /* wherever it is: pion puts it after FINGERPRINT */
+            m->pair_id = v;
+            m->pair_id_len = al;
+        } else if (t == A_FINGERPRINT) {
             if (al != 4 || m->has_fingerprint) {
                 return -1;
             }
@@ -358,6 +361,18 @@ static void hdr(wr_t *w, uint16_t type, const uint8_t txid[12])
     w->n = NBL_STUN_HDR;
 }
 
+/* after finish(): the length field then covers it, the integrity and fingerprint values do not */
+static void pair_id(wr_t *w, const char *id)
+{
+    if (id && id[0]) {
+        size_t l = strlen(id);
+        uint8_t *v = attr(w, NBL_STUN_PAIR_ID, l);
+        if (v) {
+            memcpy(v, id, l);
+        }
+    }
+}
+
 static void finish(wr_t *w, const char *key)
 {
     if (key) {
@@ -403,12 +418,13 @@ int nbl_stun_build_request(uint8_t *out, size_t cap, const nbl_stun_req_t *r)
     }
     if (r->username || r->key) {
         finish(&w, r->key);
+        pair_id(&w, r->pair_id);
     }
     return w.err ? -1 : (int)w.n;
 }
 
 int nbl_stun_build_response(uint8_t *out, size_t cap, const uint8_t txid[12], uint32_t ip, uint16_t port,
-                            const char *key)
+                            const char *key, const char *pid)
 {
     wr_t w = {out, cap, 0, false};
     hdr(&w, NBL_STUN_BIND_OK, txid);
@@ -421,6 +437,7 @@ int nbl_stun_build_response(uint8_t *out, size_t cap, const uint8_t txid[12], ui
         p32(v + 4, g32(b) ^ NBL_STUN_COOKIE);
     }
     finish(&w, key);
+    pair_id(&w, pid);
     return w.err ? -1 : (int)w.n;
 }
 
@@ -557,6 +574,21 @@ int nbl_cand_parse(const char *s, size_t len, nbl_cand_t *c)
     } else {
         return -1;
     }
+    /* [raddr <a> rport <p>] and extensions as key/value pairs; unknown keys are skipped */
+    const char *k;
+    size_t kl;
+    while (tok(s, len, &pos, &k, &kl)) {
+        if (!tok(s, len, &pos, &t, &tl)) {
+            break;
+        }
+        uint32_t v;
+        if (tok_is(k, kl, "rport") && tok_u32(t, tl, 65535, &v)) {
+            c->rel_port = (uint16_t)v;
+        } else if (tok_is(k, kl, "cid") && nbl_cand_id_ok(t, tl)) {
+            memcpy(c->cid, t, tl);
+            c->cid[tl] = 0;
+        }
+    }
     c->priority = prio;
     c->port = (uint16_t)port;
     bool udp = tok_is(tr, trl, "udp");
@@ -566,7 +598,23 @@ int nbl_cand_parse(const char *s, size_t len, nbl_cand_t *c)
     return 0;
 }
 
-int nbl_cand_format(char *out, size_t cap, const nbl_cand_t *c, uint32_t rel_ip, uint16_t rel_port)
+bool nbl_cand_id_ok(const char *s, size_t len)
+{
+    if (len == 0 || len > NBL_CAND_ID_MAX) {
+        return false;
+    }
+    for (size_t i = 0; i < len; i++) {
+        char ch = s[i];
+        if (!((ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z') || (ch >= '0' && ch <= '9') || ch == '+' ||
+              ch == '/')) {
+            return false;
+        }
+    }
+    return true;
+}
+
+int nbl_cand_format(char *out, size_t cap, const nbl_cand_t *c, uint32_t rel_ip, uint16_t rel_port,
+                    const char *ufrag)
 {
     static const char *const types[] = {"host", "srflx", "prflx", "relay"};
     const uint8_t *a = (const uint8_t *)&c->ip;
@@ -578,6 +626,10 @@ int nbl_cand_format(char *out, size_t cap, const nbl_cand_t *c, uint32_t rel_ip,
     if (n > 0 && (size_t)n < cap && c->type == NBL_CAND_SRFLX && rel_ip && rel_port) {
         int m = snprintf(out + n, cap - (size_t)n, " raddr %u.%u.%u.%u rport %u", r[0], r[1], r[2], r[3],
                          (unsigned)rel_port);
+        n = m < 0 ? -1 : n + m;
+    }
+    if (n > 0 && (size_t)n < cap && ufrag && ufrag[0] && c->cid[0]) {
+        int m = snprintf(out + n, cap - (size_t)n, " ufrag %s cid %s", ufrag, c->cid);
         n = m < 0 ? -1 : n + m;
     }
     return n < 0 || (size_t)n >= cap ? -1 : n;

@@ -27,6 +27,7 @@ typedef struct {
     uint32_t prio;
     int64_t next_ms;
     uint8_t txid[12];
+    char cid[NBL_CAND_ID_MAX + 1]; /* the peer's ID, or one of ours for a candidate without */
 } cand_t;
 
 typedef struct {
@@ -35,6 +36,7 @@ typedef struct {
     char lufrag[NBL_ICE_UFRAG_MAX + 1], lpwd[NBL_ICE_PWD_MAX + 1];
     char rufrag[NBL_ICE_UFRAG_MAX + 1], rpwd[NBL_ICE_PWD_MAX + 1];
     char user[2 * NBL_ICE_UFRAG_MAX + 2]; /* "<rufrag>:<lufrag>" for our requests */
+    char cid_host[NBL_CAND_ID_MAX + 1], cid_srflx[NBL_CAND_ID_MAX + 1]; /* ours, per session */
     uint64_t tie;
     cand_t c[NBL_ICE_MAX_CANDS];
     int nc;
@@ -50,6 +52,7 @@ typedef struct {
     uint32_t dip;
     uint16_t dport;
     uint8_t dtype;
+    char dcid[NBL_CAND_ID_MAX + 1];
     int64_t last_rx, ka_next, ka_sent;
     bool ka_wait;
     uint8_t ka_txid[12];
@@ -123,8 +126,22 @@ static void drop_direct(agent_t *a)
     a->direct = false;
 }
 
+/* a candidate ID like pion's: 32 ice-chars */
+static void new_cid(char out[NBL_CAND_ID_MAX + 1])
+{
+    static const char ch[] = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789+/";
+    uint8_t r[NBL_CAND_ID_MAX];
+    s_io.rand(s_io.ctx, r, sizeof(r));
+    for (int i = 0; i < NBL_CAND_ID_MAX; i++) {
+        out[i] = ch[r[i] & 63];
+    }
+    out[NBL_CAND_ID_MAX] = 0;
+}
+
 static void reset_session(agent_t *a)
 {
+    new_cid(a->cid_host);
+    new_cid(a->cid_srflx);
     a->nc = 0;
     a->first_ok = 0;
     a->nom = -1;
@@ -194,7 +211,8 @@ static int find_cand(agent_t *a, uint32_t ip, uint16_t port)
     return -1;
 }
 
-static int add_cand(agent_t *a, uint32_t ip, uint16_t port, uint8_t type, uint32_t prio, int64_t now)
+static int add_cand(agent_t *a, uint32_t ip, uint16_t port, uint8_t type, uint32_t prio, const char *cid,
+                    size_t cid_len, int64_t now)
 {
     if (!usable_ip(ip) || port == 0 || type == NBL_CAND_RELAY) {
         return -1;
@@ -203,6 +221,12 @@ static int add_cand(agent_t *a, uint32_t ip, uint16_t port, uint8_t type, uint32
     if (i >= 0) {
         if (prio > a->c[i].prio) {
             a->c[i].prio = prio;
+        }
+        if (cid_len && a->c[i].type == NBL_CAND_PRFLX && type != NBL_CAND_PRFLX) {
+            /* signaled after we learned it from a check: the peer's own ID and type win */
+            memcpy(a->c[i].cid, cid, cid_len);
+            a->c[i].cid[cid_len] = 0;
+            a->c[i].type = type;
         }
         return i;
     }
@@ -217,6 +241,12 @@ static int add_cand(agent_t *a, uint32_t ip, uint16_t port, uint8_t type, uint32
     c->prio = prio;
     c->st = C_WAIT;
     c->next_ms = now;
+    if (cid_len && nbl_cand_id_ok(cid, cid_len)) {
+        memcpy(c->cid, cid, cid_len);
+        c->cid[cid_len] = 0;
+    } else {
+        new_cid(c->cid); /* pion gives every candidate an ID, peer-reflexive ones too */
+    }
     return a->nc++;
 }
 
@@ -224,7 +254,7 @@ void nbl_ice_add_cand(int idx, const nbl_cand_t *c, int64_t now_ms)
 {
     agent_t *a = get(idx);
     if (a) {
-        add_cand(a, c->ip, c->port, (uint8_t)c->type, c->priority, now_ms);
+        add_cand(a, c->ip, c->port, (uint8_t)c->type, c->priority, c->cid, strlen(c->cid), now_ms);
     }
 }
 
@@ -249,11 +279,23 @@ void nbl_ice_set_slot(int idx, int slot)
     }
 }
 
-static void send_check(agent_t *a, uint32_t ip, uint16_t port, bool use_cand, uint8_t txid[12])
+/* "<our cid>:<their cid>": every check leaves from our host candidate (one socket) */
+static void make_pair_id(const agent_t *a, const char *rcid, char out[2 * NBL_CAND_ID_MAX + 2])
+{
+    strcpy(out, a->cid_host);
+    strcat(out, ":");
+    strcat(out, rcid);
+}
+
+static void send_check(agent_t *a, uint32_t ip, uint16_t port, const char *rcid, bool use_cand,
+                       uint8_t txid[12])
 {
     s_io.rand(s_io.ctx, txid, 12);
+    char pid[2 * NBL_CAND_ID_MAX + 2];
+    make_pair_id(a, rcid, pid);
     nbl_stun_req_t r = {.username = a->user, .key = a->rpwd, .priority = NBL_ICE_PRIO_PRFLX,
-                        .controlling = a->controlling, .tiebreaker = a->tie, .use_candidate = use_cand};
+                        .controlling = a->controlling, .tiebreaker = a->tie, .use_candidate = use_cand,
+                        .pair_id = pid};
     memcpy(r.txid, txid, 12);
     uint8_t b[NBL_STUN_MAX];
     int n = nbl_stun_build_request(b, sizeof(b), &r);
@@ -268,6 +310,7 @@ static void select_cand(agent_t *a, int i, int64_t now)
     a->nom = -1;
     a->c[i].st = C_OK;
     set_direct(a, a->c[i].ip, a->c[i].port, a->c[i].type, now);
+    strcpy(a->dcid, a->c[i].cid);
 }
 
 static void on_request(const uint8_t *buf, size_t len, const nbl_stun_msg_t *m, uint32_t ip, uint16_t port,
@@ -289,16 +332,29 @@ static void on_request(const uint8_t *buf, size_t len, const nbl_stun_msg_t *m, 
         if (strlen(a->rufrag) != rl || memcmp(a->rufrag, colon + 1, rl) || !nbl_stun_check_integrity(buf, len, m, a->lpwd)) {
             return;
         }
+        /* an unknown address is a peer-reflexive candidate, named like pion does: after the source
+         * candidate in the sender's CANDIDATE-PAIR-ID */
+        const uint8_t *src = m->pair_id;
+        const uint8_t *sc = src ? memchr(src, ':', m->pair_id_len) : NULL;
+        size_t sl = sc ? (size_t)(sc - src) : 0;
+        if (sl && !nbl_cand_id_ok((const char *)src, sl)) {
+            sl = 0;
+        }
+        int ci = add_cand(a, ip, port, NBL_CAND_PRFLX, m->has_priority ? m->priority : NBL_ICE_PRIO_PRFLX,
+                          (const char *)src, sl, now);
+        char pid[2 * NBL_CAND_ID_MAX + 2];
+        bool to_direct = a->direct && a->dip == ip && a->dport == port;
+        make_pair_id(a, ci >= 0 ? a->c[ci].cid : to_direct ? a->dcid : "", pid);
         uint8_t out[NBL_STUN_MAX];
-        int n = nbl_stun_build_response(out, sizeof(out), m->txid, ip, port, a->lpwd);
+        int n = nbl_stun_build_response(out, sizeof(out), m->txid, ip, port, a->lpwd,
+                                        ci >= 0 || to_direct ? pid : NULL);
         if (n > 0) {
             s_io.send(s_io.ctx, ip, port, out, (size_t)n);
         }
-        if (a->direct && a->dip == ip && a->dport == port) {
+        if (to_direct) {
             a->last_rx = now;
         }
-        /* triggered check towards the sender; an unknown address is a peer-reflexive candidate */
-        int ci = add_cand(a, ip, port, NBL_CAND_PRFLX, m->has_priority ? m->priority : NBL_ICE_PRIO_PRFLX, now);
+        /* triggered check towards the sender */
         if (ci < 0) {
             return;
         }
@@ -416,7 +472,7 @@ static void tick_agent(agent_t *a, int64_t now)
         a->ka_sent = now;
         a->ka_wait = true;
         a->ka_next = now + NBL_ICE_KEEPALIVE_MS;
-        send_check(a, a->dip, a->dport, false, a->ka_txid);
+        send_check(a, a->dip, a->dport, a->dcid, false, a->ka_txid);
     }
     if (a->sel >= 0) {
         return;
@@ -432,7 +488,7 @@ static void tick_agent(agent_t *a, int64_t now)
             c->tries++;
             c->st = C_PROG;
             c->next_ms = now + NBL_ICE_CHECK_MS;
-            send_check(a, c->ip, c->port, false, c->txid);
+            send_check(a, c->ip, c->port, c->cid, false, c->txid);
         }
         pending |= c->st == C_WAIT || c->st == C_PROG;
     }
@@ -450,7 +506,7 @@ static void tick_agent(agent_t *a, int64_t now)
             } else {
                 a->nom_tries++;
                 a->nom_next = now + NBL_ICE_CHECK_MS;
-                send_check(a, a->c[a->nom].ip, a->c[a->nom].port, true, a->nom_txid);
+                send_check(a, a->c[a->nom].ip, a->c[a->nom].port, a->c[a->nom].cid, true, a->nom_txid);
             }
         }
     }
@@ -498,6 +554,8 @@ void nbl_ice_get(int idx, nbl_ice_state_t *st)
     st->failed = a->failed;
     st->rtt_ms = a->rtt;
     st->n_cands = a->nc;
+    strcpy(st->cid_host, a->cid_host);
+    strcpy(st->cid_srflx, a->cid_srflx);
 }
 
 void nbl_ice_stun_query(uint32_t ip, uint16_t port, int64_t now_ms)

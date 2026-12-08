@@ -22,6 +22,7 @@ typedef struct {
 static pkt_t q[QMAX];
 static int qn;
 static bool drop_all;
+static int bad_pair_ids; /* checks or responses whose CANDIDATE-PAIR-ID is not "<cid>:<cid>" */
 static uint32_t A, B, S;
 static const uint16_t AP = 51820, BP = 40000, SP = 3478;
 
@@ -35,6 +36,17 @@ static struct {
 static void io_send(void *ctx, uint32_t ip, uint16_t port, const uint8_t *buf, size_t len)
 {
     (void)ctx;
+    nbl_stun_msg_t m;
+    if (ip != S && (nbl_stun_parse(buf, len, &m) != 0 || !m.pair_id)) {
+        bad_pair_ids++;
+    } else if (ip != S) {
+        const uint8_t *col = memchr(m.pair_id, ':', m.pair_id_len);
+        size_t l1 = col ? (size_t)(col - m.pair_id) : 0;
+        if (!col || !nbl_cand_id_ok((const char *)m.pair_id, l1) ||
+            !nbl_cand_id_ok((const char *)col + 1, m.pair_id_len - l1 - 1)) {
+            bad_pair_ids++;
+        }
+    }
     if (drop_all || qn >= QMAX || len > NBL_STUN_MAX) {
         return;
     }
@@ -82,7 +94,7 @@ static void pump(void)
                 if (nbl_stun_parse(p->b, p->len, &m) == 0) {
                     uint8_t r[NBL_STUN_MAX];
                     uint32_t mapped = inet_addr("203.0.113.9");
-                    int rl = nbl_stun_build_response(r, sizeof(r), m.txid, mapped, 61000, NULL);
+                    int rl = nbl_stun_build_response(r, sizeof(r), m.txid, mapped, 61000, NULL, NULL);
                     nbl_ice_input(r, (size_t)rl, S, SP, now);
                 }
                 continue;
@@ -113,8 +125,8 @@ static void setup(const char *a_rpwd)
     /* peer 0 (us at A, controlling) talks to B; peer 1 (us at B, controlled) talks to A */
     CHECK(nbl_ice_start(0, 5, true, "ufragAAAAAAAAAAA", PA, "ufragBBBBBBBBBBB", a_rpwd, now) == 0);
     CHECK(nbl_ice_start(1, 6, false, "ufragBBBBBBBBBBB", PB, "ufragAAAAAAAAAAA", PA, now) == 0);
-    nbl_cand_t cb = {NBL_CAND_HOST, NBL_ICE_PRIO_HOST, B, BP};
-    nbl_cand_t ca = {NBL_CAND_HOST, NBL_ICE_PRIO_HOST, A, AP};
+    nbl_cand_t cb = {.type = NBL_CAND_HOST, .priority = NBL_ICE_PRIO_HOST, .ip = B, .port = BP};
+    nbl_cand_t ca = {.type = NBL_CAND_HOST, .priority = NBL_ICE_PRIO_HOST, .ip = A, .port = AP};
     nbl_ice_add_cand(0, &cb, now);
     nbl_ice_add_cand(1, &ca, now);
 }
@@ -192,13 +204,44 @@ static void test_stun_server(void)
     nbl_ice_deinit();
 }
 
+/* Peer 1 learns A only from A's checks (no signaled candidate): the peer-reflexive candidate is
+ * named after the source in A's CANDIDATE-PAIR-ID, which is peer 0's host candidate ID. */
+static void test_prflx_named_by_pair_id(void)
+{
+    nbl_ice_io_t io = {io_send, io_path, io_rand, NULL};
+    CHECK(nbl_ice_init(2, &io) == 0);
+    memset(path, 0, sizeof(path));
+    qn = 0;
+    drop_all = false;
+    bad_pair_ids = 0;
+    CHECK(nbl_ice_start(0, 5, true, "ufragAAAAAAAAAAA", PA, "ufragBBBBBBBBBBB", PB, now) == 0);
+    CHECK(nbl_ice_start(1, 6, false, "ufragBBBBBBBBBBB", PB, "ufragAAAAAAAAAAA", PA, now) == 0);
+    nbl_cand_t cb = {.type = NBL_CAND_HOST, .priority = NBL_ICE_PRIO_HOST, .ip = B, .port = BP,
+                     .cid = "PeerBhostCandidate0123456789abcd"};
+    nbl_ice_add_cand(0, &cb, now);
+    run(2000);
+    nbl_ice_state_t s0, s1;
+    nbl_ice_get(0, &s0);
+    nbl_ice_get(1, &s1);
+    CHECK(s0.direct && s1.direct && s1.type == NBL_CAND_PRFLX && s1.ip == A);
+    CHECK(strlen(s0.cid_host) == NBL_CAND_ID_MAX && strcmp(s0.cid_host, s0.cid_srflx));
+    CHECK(bad_pair_ids == 0);
+    /* the prflx candidate now carries A's host ID: signaling the same candidate later keeps one entry */
+    nbl_cand_t ca = {.type = NBL_CAND_HOST, .priority = NBL_ICE_PRIO_HOST, .ip = A, .port = AP};
+    strcpy(ca.cid, s0.cid_host);
+    nbl_ice_add_cand(1, &ca, now);
+    nbl_ice_get(1, &s1);
+    CHECK(s1.n_cands == 1);
+    nbl_ice_deinit();
+}
+
 static void test_bad_input(void)
 {
     setup(PB);
     CHECK(nbl_ice_start(0, 5, true, "", PA, "x", PB, now) == -1);
     CHECK(nbl_ice_start(0, 5, true, "a:b", PA, "x", PB, now) == -1);
     CHECK(nbl_ice_start(7, 5, true, "a", PA, "x", PB, now) == -1);
-    nbl_cand_t junk = {NBL_CAND_HOST, 1, inet_addr("127.0.0.1"), 1};
+    nbl_cand_t junk = {.type = NBL_CAND_HOST, .priority = 1, .ip = inet_addr("127.0.0.1"), .port = 1};
     nbl_ice_add_cand(0, &junk, now);
     junk.ip = inet_addr("224.0.0.1");
     nbl_ice_add_cand(0, &junk, now);
@@ -217,9 +260,11 @@ int main(void)
     S = inet_addr("198.51.100.1");
     srand(1);
     test_connect_and_fallback();
+    CHECK(bad_pair_ids == 0);
     test_wrong_password();
     test_wireguard_keeps_alive();
     test_stun_server();
+    test_prflx_named_by_pair_id();
     test_bad_input();
     printf("test_ice: %d checks, %d failures\n", checks, fails);
     return fails != 0;

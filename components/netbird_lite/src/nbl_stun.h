@@ -50,6 +50,8 @@ typedef struct {
     uint16_t mapped_port;  /* host byte order */
     uint16_t error_code;   /* error responses: 300..699, 0 if absent */
     size_t integrity_off;  /* offset of the MESSAGE-INTEGRITY attribute header */
+    const uint8_t *pair_id; /* CANDIDATE-PAIR-ID value, not terminated (unauthenticated) */
+    size_t pair_id_len;
 } nbl_stun_msg_t;
 
 /* Parses a STUN message. 0 on success, -1 if malformed. Attributes are bounds-checked; unknown
@@ -69,7 +71,13 @@ typedef struct {
     bool controlling;        /* ICE-CONTROLLING, else ICE-CONTROLLED (only with username) */
     uint64_t tiebreaker;
     bool use_candidate;
+    const char *pair_id;     /* CANDIDATE-PAIR-ID after FINGERPRINT, as NetBird's pion adds it; or NULL */
 } nbl_stun_req_t;
+
+/* NetBird's pion fork appends CANDIDATE-PAIR-ID (0x8100) "<local cid>:<remote cid>" to every check
+ * and response it sends, after FINGERPRINT and so outside both checks. pion uses the sender's ID to
+ * name a peer-reflexive candidate. */
+#define NBL_STUN_PAIR_ID 0x8100
 
 /* Builds a Binding request. Returns the length or -1 if it does not fit. */
 int nbl_stun_build_request(uint8_t *out, size_t cap, const nbl_stun_req_t *r);
@@ -77,7 +85,7 @@ int nbl_stun_build_request(uint8_t *out, size_t cap, const nbl_stun_req_t *r);
 /* Builds a Binding success response to txid with XOR-MAPPED-ADDRESS = ip:port (network order IP,
  * host order port), MESSAGE-INTEGRITY with key (if not NULL) and FINGERPRINT. */
 int nbl_stun_build_response(uint8_t *out, size_t cap, const uint8_t txid[12], uint32_t ip, uint16_t port,
-                            const char *key);
+                            const char *key, const char *pair_id);
 
 /* Primitives, exposed for tests. */
 void nbl_sha1(const uint8_t *data, size_t len, uint8_t out[20]);
@@ -88,11 +96,17 @@ uint32_t nbl_crc32(const uint8_t *data, size_t len);
 
 typedef enum { NBL_CAND_HOST, NBL_CAND_SRFLX, NBL_CAND_PRFLX, NBL_CAND_RELAY } nbl_cand_type_t;
 
+/* Candidate ID, the "cid" extension of pion's candidates: 1..32 ice-chars (ALPHA DIGIT + /),
+ * without the "candidate:" prefix. */
+#define NBL_CAND_ID_MAX 32
+
 typedef struct {
     nbl_cand_type_t type;
     uint32_t priority;
-    uint32_t ip;   /* network byte order */
-    uint16_t port; /* host byte order */
+    uint32_t ip;       /* network byte order */
+    uint16_t port;     /* host byte order */
+    uint16_t rel_port; /* rport, 0 if absent */
+    char cid[NBL_CAND_ID_MAX + 1]; /* "cid" extension, "" if absent */
 } nbl_cand_t;
 
 /* Parses "[candidate:]<foundation> <component> <transport> <priority> <address> <port> typ <type>
@@ -100,9 +114,14 @@ typedef struct {
  * malformed; 1: valid but not usable here (IPv6, TCP, mDNS name, other component). */
 int nbl_cand_parse(const char *s, size_t len, nbl_cand_t *c);
 
-/* Formats a candidate the way pion marshals it (raddr/rport only for srflx: related ip:port).
- * Returns the length or -1. */
-int nbl_cand_format(char *out, size_t cap, const nbl_cand_t *c, uint32_t rel_ip, uint16_t rel_port);
+/* Formats a candidate the way pion marshals it (raddr/rport only for srflx: related ip:port), with
+ * pion's extensions "ufrag <ufrag> cid <c->cid>" when ufrag and c->cid are set. Returns the length
+ * or -1. */
+int nbl_cand_format(char *out, size_t cap, const nbl_cand_t *c, uint32_t rel_ip, uint16_t rel_port,
+                    const char *ufrag);
+
+/* True if s is a valid candidate ID (see NBL_CAND_ID_MAX). */
+bool nbl_cand_id_ok(const char *s, size_t len);
 
 #ifdef __cplusplus
 }

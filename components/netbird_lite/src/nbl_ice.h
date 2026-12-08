@@ -59,6 +59,8 @@ typedef struct {
     bool failed;      /* a direct path was lost, or every check failed: the caller may restart */
     uint32_t rtt_ms;  /* last check round trip on the direct path */
     int n_cands;
+    /* IDs of our candidates in this session, for the "cid" extension of the candidates we send */
+    char cid_host[NBL_CAND_ID_MAX + 1], cid_srflx[NBL_CAND_ID_MAX + 1];
 } nbl_ice_state_t;
 void nbl_ice_get(int idx, nbl_ice_state_t *st);
 

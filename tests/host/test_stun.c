@@ -87,12 +87,24 @@ static void test_roundtrip(void)
     CHECK(m.fingerprint_ok && nbl_stun_check_integrity(b, (size_t)n, &m, r.key));
     CHECK(nbl_stun_build_request(b, 40, &r) == -1); /* does not fit */
 
+    /* CANDIDATE-PAIR-ID after FINGERPRINT, as pion sends it: both checks still hold */
+    r.pair_id = "abcDEF0123+/abcDEF0123+/abcDEF01:Zyx987";
+    n = nbl_stun_build_request(b, sizeof(b), &r);
+    CHECK(n > 0 && n % 4 == 0 && nbl_stun_parse(b, (size_t)n, &m) == 0);
+    CHECK(m.fingerprint_ok && nbl_stun_check_integrity(b, (size_t)n, &m, r.key));
+    CHECK(m.pair_id_len == strlen(r.pair_id) && !memcmp(m.pair_id, r.pair_id, m.pair_id_len));
+    CHECK(b[n - 44] == 0x81 && b[n - 43] == 0x00); /* the last attribute: 4 + 40 bytes */
+    r.pair_id = NULL;
+
     /* plain server binding: no attributes at all */
     nbl_stun_req_t s = {0};
     n = nbl_stun_build_request(b, sizeof(b), &s);
     CHECK(n == NBL_STUN_HDR && nbl_stun_parse(b, (size_t)n, &m) == 0 && !m.has_fingerprint);
 
-    n = nbl_stun_build_response(b, sizeof(b), r.txid, inet_addr("192.168.7.192"), 51820, "localpw");
+    n = nbl_stun_build_response(b, sizeof(b), r.txid, inet_addr("192.168.7.192"), 51820, "localpw", "a:b");
+    CHECK(n > 0 && nbl_stun_parse(b, (size_t)n, &m) == 0 && m.pair_id_len == 3 && m.fingerprint_ok &&
+          nbl_stun_check_integrity(b, (size_t)n, &m, "localpw"));
+    n = nbl_stun_build_response(b, sizeof(b), r.txid, inet_addr("192.168.7.192"), 51820, "localpw", NULL);
     CHECK(n > 0 && nbl_stun_parse(b, (size_t)n, &m) == 0);
     CHECK(m.type == NBL_STUN_BIND_OK && m.has_mapped && m.mapped_port == 51820);
     CHECK(m.mapped_ip == inet_addr("192.168.7.192"));
@@ -113,7 +125,7 @@ static void test_roundtrip(void)
         size_t tl = (size_t)n + 4 + pad;
         t[2] = (uint8_t)((tl - NBL_STUN_HDR) >> 8);
         t[3] = (uint8_t)(tl - NBL_STUN_HDR);
-        CHECK(nbl_stun_parse(t, tl, &m) == 0 && m.fingerprint_ok && m.has_mapped);
+        CHECK(nbl_stun_parse(t, tl, &m) == 0 && m.fingerprint_ok && m.has_mapped && m.pair_id_len == il);
         CHECK(nbl_stun_check_integrity(t, tl, &m, "localpw"));
     }
 
@@ -140,6 +152,17 @@ static void test_candidates(void)
     CHECK(c.priority == 2130706431u);
     const char *s = "candidate:3 1 UDP 1694498815 203.0.113.5 40123 typ srflx raddr 192.168.7.10 rport 51820";
     CHECK(nbl_cand_parse(s, strlen(s), &c) == 0 && c.type == NBL_CAND_SRFLX && c.port == 40123);
+    CHECK(c.rel_port == 51820 && !c.cid[0]);
+    /* pion's extensions as NetBird v0.85 sends them */
+    const char *x = "1 1 udp 1694498815 186.247.40.58 51820 typ srflx raddr 192.168.7.228 rport 51820 ufrag "
+                    "uWsHQwXPJbXSdHvb cid WT3cRwNHIUeupBsV2b2b2HqZE4p4SJmE";
+    CHECK(nbl_cand_parse(x, strlen(x), &c) == 0 && !strcmp(c.cid, "WT3cRwNHIUeupBsV2b2b2HqZE4p4SJmE"));
+    const char *xh = "2 1 udp 2130706431 192.168.7.228 51820 typ host generation 0 cid a+b/1";
+    CHECK(nbl_cand_parse(xh, strlen(xh), &c) == 0 && !strcmp(c.cid, "a+b/1") && c.rel_port == 0);
+    const char *xbad = "2 1 udp 2130706431 192.168.7.228 51820 typ host cid bad-id"; /* ignored, still usable */
+    CHECK(nbl_cand_parse(xbad, strlen(xbad), &c) == 0 && !c.cid[0]);
+    CHECK(nbl_cand_id_ok("abcdefghijklmnopqrstuvwxyz012345", 32) && !nbl_cand_id_ok("abcdefghijklmnopqrstuvwxyz0123456", 33));
+    CHECK(!nbl_cand_id_ok("", 0) && !nbl_cand_id_ok("a:b", 3));
     const char *e = " 1 udp 1 10.0.0.1 1 typ prflx"; /* empty foundation */
     CHECK(nbl_cand_parse(e, strlen(e), &c) == 0 && c.type == NBL_CAND_PRFLX);
     const char *v6 = "1 1 udp 2130706431 fd00::1 51820 typ host";
@@ -157,14 +180,18 @@ static void test_candidates(void)
     }
 
     char out[160];
-    nbl_cand_t mine = {NBL_CAND_SRFLX, NBL_ICE_PRIO_SRFLX, inet_addr("203.0.113.5"), 40123};
-    int n = nbl_cand_format(out, sizeof(out), &mine, inet_addr("192.168.7.192"), 51820);
-    CHECK(n > 0 && strstr(out, " 1 udp 1694498815 203.0.113.5 40123 typ srflx raddr 192.168.7.192 rport 51820"));
-    CHECK(nbl_cand_parse(out, (size_t)n, &c) == 0 && c.ip == mine.ip && c.port == mine.port);
-    nbl_cand_t host = {NBL_CAND_HOST, NBL_ICE_PRIO_HOST, inet_addr("192.168.7.192"), 51820};
-    n = nbl_cand_format(out, sizeof(out), &host, 0, 0);
-    CHECK(n > 0 && strstr(out, " 1 udp 2130706431 192.168.7.192 51820 typ host") && !strstr(out, "raddr"));
-    CHECK(nbl_cand_format(out, 20, &host, 0, 0) == -1);
+    nbl_cand_t mine = {.type = NBL_CAND_SRFLX, .priority = NBL_ICE_PRIO_SRFLX, .ip = inet_addr("203.0.113.5"),
+                       .port = 40123, .cid = "Cid0123456789abcdefghijklmnopqrs"};
+    int n = nbl_cand_format(out, sizeof(out), &mine, inet_addr("192.168.7.192"), 51820, "ufragAAAAAAAAAAA");
+    CHECK(n > 0 && strstr(out, " 1 udp 1694498815 203.0.113.5 40123 typ srflx raddr 192.168.7.192 rport 51820 "
+                               "ufrag ufragAAAAAAAAAAA cid Cid0123456789abcdefghijklmnopqrs"));
+    CHECK(nbl_cand_parse(out, (size_t)n, &c) == 0 && c.ip == mine.ip && c.port == mine.port && c.rel_port == 51820 &&
+          !strcmp(c.cid, mine.cid));
+    nbl_cand_t host = {.type = NBL_CAND_HOST, .priority = NBL_ICE_PRIO_HOST, .ip = inet_addr("192.168.7.192"), .port = 51820};
+    n = nbl_cand_format(out, sizeof(out), &host, 0, 0, "ufragAAAAAAAAAAA"); /* no cid: no extensions */
+    CHECK(n > 0 && strstr(out, " 1 udp 2130706431 192.168.7.192 51820 typ host") && !strstr(out, "raddr") &&
+          !strstr(out, "ufrag"));
+    CHECK(nbl_cand_format(out, 20, &host, 0, 0, NULL) == -1);
 }
 
 int main(void)

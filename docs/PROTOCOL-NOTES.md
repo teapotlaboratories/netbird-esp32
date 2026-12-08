@@ -64,7 +64,12 @@ Compatible with NetBird's fork of pion/ice (`github.com/netbirdio/ice/v4`), as u
   session ID, then an OFFER) only to retry after a failure.
 - Candidates are separate `Body{type=CANDIDATE (2), payload}` messages, payload as pion's
   `Marshal()`: `<foundation> 1 udp <priority> <ip> <port> typ host|srflx|prflx|relay
-  [raddr <ip> rport <port>]`, with or without a `candidate:` prefix.
+  [raddr <ip> rport <port>] ufrag <ufrag> cid <candidate ID>`, with or without a `candidate:`
+  prefix. `cid` is the candidate's ID (32 ice-chars, pion's `ID()` without `candidate:`); the
+  device sends both extensions, with new IDs per ICE session.
+- The Go client tries a server-reflexive candidate that has a `cid` and whose port differs from
+  `rport` a second time on `rport` (`extraSrflxCandidate`, for a port forwarding to the WireGuard
+  port). The device does the same for the peer's candidates.
 - **Candidates that arrive before the remote agent exists are dropped** ("ICE Agent is not
   initialized yet"): the peer creates its agent asynchronously after our offer or answer. The
   device sends its candidates 0.3 s after the offer/answer and once more 3 s later.
@@ -76,8 +81,12 @@ Compatible with NetBird's fork of pion/ice (`github.com/netbirdio/ice/v4`), as u
   remoteUfrag:localUfrag`, `MESSAGE-INTEGRITY` keyed with the remote password, `PRIORITY`,
   `ICE-CONTROLLING`/`ICE-CONTROLLED`, `FINGERPRINT`. Responses carry `XOR-MAPPED-ADDRESS` and are
   keyed with the responder's own password.
-- **pion appends `CANDIDATE-PAIR-ID` (0x8100) after `FINGERPRINT`**, outside both checks. A strict
-  RFC 5389 parser rejects every request from NetBird; ignore attributes after `FINGERPRINT`.
+- **pion appends `CANDIDATE-PAIR-ID` (0x8100) after `FINGERPRINT`**, outside both checks, to
+  every check and response: `"<sender's cid>:<receiver's cid>"`. A strict RFC 5389 parser rejects
+  every request from NetBird; ignore attributes after `FINGERPRINT`. pion names a peer-reflexive
+  candidate after the source ID, and does not verify `FINGERPRINT` on incoming checks (its own
+  messages would fail). The device sends the attribute the same way and names its own
+  peer-reflexive candidates after it.
 - pion checks every 200 ms and keeps the selected pair alive with Binding requests every 4 s.
   The controlled side selects a pair on `USE-CANDIDATE` only if its own check of that pair has
   succeeded; the controlling side nominates the best valid pair.

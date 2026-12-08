@@ -715,6 +715,15 @@ static void sig_on_msg(void *ctx, const uint8_t *msg, size_t len)
             ESP_LOGI(TAG, "Candidate from %.8s: %s:%u (%s)", key, ipbuf, c.port,
                      c.type == NBL_CAND_HOST ? "host" : c.type == NBL_CAND_SRFLX ? "srflx" : c.type == NBL_CAND_PRFLX ? "prflx" : "relay");
             nbl_wg_ice_cand((int)(p - C.peers), &c);
+            /* as the official client does (worker_ice.go, extraSrflxCandidate): a server-reflexive
+             * candidate from a current peer (one with a candidate ID) whose port differs from its
+             * base port is also tried on the base port, for a port forwarding to the WireGuard port */
+            if (c.type == NBL_CAND_SRFLX && c.cid[0] && c.rel_port && c.rel_port != c.port) {
+                c.port = c.rel_port;
+                c.priority = NBL_ICE_PRIO_SRFLX;
+                c.cid[0] = 0; /* a new candidate: the agent names it */
+                nbl_wg_ice_cand((int)(p - C.peers), &c);
+            }
         } else {
             ESP_LOGD(TAG, "Candidate from %.8s ignored (%d)", key, rc);
         }
@@ -1309,17 +1318,25 @@ static int send_candidates(peer_t *p)
     uint32_t hip, sip;
     uint16_t hport, sport;
     int64_t age;
-    char line[128];
+    char line[200];
+    /* pion's extensions: our ufrag and the candidate's ID in this ICE session */
+    nbl_ice_state_t st;
+    nbl_wg_ice_get((int)(p - C.peers), &st);
+    if (!st.started) {
+        return 0;
+    }
     bool host = nbl_wg_local_addr(&hip, &hport);
     if (host) {
-        nbl_cand_t c = {NBL_CAND_HOST, NBL_ICE_PRIO_HOST, hip, hport};
-        if (nbl_cand_format(line, sizeof(line), &c, 0, 0) > 0) {
+        nbl_cand_t c = {.type = NBL_CAND_HOST, .priority = NBL_ICE_PRIO_HOST, .ip = hip, .port = hport};
+        strcpy(c.cid, st.cid_host);
+        if (nbl_cand_format(line, sizeof(line), &c, 0, 0, p->ice_ufrag) > 0) {
             rc |= sig_send_cand(p, line);
         }
     }
     if (nbl_wg_srflx(&sip, &sport, &age) && age < 10LL * 60 * 1000 && !(host && sip == hip && sport == hport)) {
-        nbl_cand_t c = {NBL_CAND_SRFLX, NBL_ICE_PRIO_SRFLX, sip, sport};
-        if (nbl_cand_format(line, sizeof(line), &c, host ? hip : 0, host ? hport : 0) > 0) {
+        nbl_cand_t c = {.type = NBL_CAND_SRFLX, .priority = NBL_ICE_PRIO_SRFLX, .ip = sip, .port = sport};
+        strcpy(c.cid, st.cid_srflx);
+        if (nbl_cand_format(line, sizeof(line), &c, host ? hip : 0, host ? hport : 0, p->ice_ufrag) > 0) {
             rc |= sig_send_cand(p, line);
         }
     }

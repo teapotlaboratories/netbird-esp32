@@ -11,7 +11,8 @@ All notable changes to this project are documented here. The format follows
 - Direct peer-to-peer connections (`CONFIG_NBL_DIRECT`, on by default): ICE compatible with the
   official client, with host and STUN server-reflexive candidates on one UDP port
   (`CONFIG_NBL_WG_PORT`, 51820) shared with WireGuard. Falls back to the relay when the direct
-  path goes quiet and retries later. `nbl_status_t.peers_direct` counts direct peers.
+  path goes quiet and retries later. `nbl_status_t.peers_direct` counts direct peers. Matches pion on the
+  wire: `ufrag`/`cid` candidate extensions and the CANDIDATE-PAIR-ID STUN attribute.
 - Routing peer and exit node (`CONFIG_NBL_ROUTING`): serves IPv4 network routes assigned to the
   device, filtered by the route access policies, with lwIP NAPT for masquerading routes.
 - Passive lazy connections: `GO_IDLE` from a peer drops the session and stops offers; an offer
