@@ -40,11 +40,21 @@ void nbl_wg_rx(int tag, const uint8_t *pkt, size_t len);
  *  device always pass; n == 0 -> nothing else passes. On error the previous rules stay in force
  *  and the caller should retry. */
 esp_err_t nbl_acl_set(const nbl_acl_rule_t *rules, size_t n);
-/** Turns filtering on or off (off = allow everything). Thread-safe. */
+/** Turns filtering on or off (off = allow everything addressed to us or to a routed network).
+ *  Thread-safe. */
 void nbl_acl_enforce(bool on);
+
+/** Routing peer: the networks forwarded for other peers and the rules for that traffic (both
+ *  copied, replaced atomically). masquerade turns NAPT on for traffic arriving through the tunnel,
+ *  so that it leaves with the device's own address. nn == 0 turns forwarding off. Needs lwIP
+ *  forwarding (CONFIG_LWIP_IP_FORWARD) and, for masquerade, CONFIG_LWIP_IPV4_NAPT; without them
+ *  only nn == 0 is accepted. Call after nbl_wg_set_ip(). On error the previous state stays. */
+esp_err_t nbl_route_set(const nbl_acl_net_t *nets, size_t nn, const nbl_acl_rule_t *rules, size_t n,
+                        bool masquerade);
 
 typedef struct {
     uint32_t acl_drop, acl_pass; /* inbound packets dropped/passed by the firewall */
+    uint32_t fwd_pass;           /* of acl_pass: packets for a routed network (routing peer) */
     uint32_t rx_bad;             /* relay packets dropped before WireGuard (size, queue, memory) */
 } nbl_wg_stats_t;
 /** Thread-safe. */

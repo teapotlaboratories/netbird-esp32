@@ -6,8 +6,12 @@
 //   Relay      (WebSocket over TLS)   -> WireGuard packets, no direct UDP path needed
 //   WireGuard  (wireguard-lwip)       -> lwIP netif with the NetBird address
 //
-// Not included: ICE/STUN/TURN (all traffic goes through the relay), SSH, DNS, routes, Rosenpass,
-// lazy connections, IPv6, SSO login (setup keys only).
+// Not included: ICE/STUN/TURN (all traffic goes through the relay), SSH, DNS, using routes of other
+// peers, Rosenpass, lazy connections, IPv6, SSO login (setup keys only).
+//
+// Routing peer (CONFIG_NBL_ROUTING, off by default): the device forwards traffic from other peers
+// to the IPv4 network routes management assigns to it, including 0.0.0.0/0 (exit node), filtered
+// by the route access policies and NATed to the device's own address if the route masquerades.
 //
 // Relay: one relay connection, to the first rels:// URL that management announces. Remote peers
 // must be connected to the same relay instance; there is no second relay connection.
@@ -71,6 +75,9 @@ typedef struct {
     int acl_rules;         /* inbound firewall entries in effect */
     uint32_t relay_rx, relay_tx, relay_dropped, relay_reconnects; /* relay packet/connection counters */
     uint32_t acl_pass, acl_drop; /* inbound packets passed/dropped by the firewall */
+    int routes;            /* routing peer: IPv4 networks forwarded for other peers */
+    int route_rules;       /* routing peer: route firewall entries in effect */
+    uint32_t fwd_pass;     /* of acl_pass: packets forwarded to a routed network */
 } nbl_status_t;
 
 /** Starts the client tasks and returns immediately. Requires nvs_flash_init() and esp_netif with a

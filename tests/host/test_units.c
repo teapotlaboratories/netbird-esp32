@@ -305,61 +305,61 @@ static void test_acl_rules(void)
         {.proto = 17, .p0 = 53, .p1 = 53},
     };
 
-    CHECK(nbl_acl_match(rules, 3, in1, 6, true, 80));
-    CHECK(!nbl_acl_match(rules, 3, in1, 6, true, 81));
-    CHECK(!nbl_acl_match(rules, 3, in1, 17, true, 80)); /* udp != tcp */
-    CHECK(!nbl_acl_match(rules, 3, out1, 6, true, 80)); /* wrong subnet */
-    CHECK(nbl_acl_match(rules, 3, host5, 1, false, 0)); /* ICMP from 203.0.113.5 */
-    CHECK(nbl_acl_match(rules, 3, host5, 6, true, 22));
-    CHECK(nbl_acl_match(rules, 3, any, 17, true, 53)); /* udp/53 from anywhere */
-    CHECK(!nbl_acl_match(rules, 3, any, 17, true, 54));
+    CHECK(nbl_acl_match(rules, 3, in1, 0, 6, true, 80));
+    CHECK(!nbl_acl_match(rules, 3, in1, 0, 6, true, 81));
+    CHECK(!nbl_acl_match(rules, 3, in1, 0, 17, true, 80)); /* udp != tcp */
+    CHECK(!nbl_acl_match(rules, 3, out1, 0, 6, true, 80)); /* wrong subnet */
+    CHECK(nbl_acl_match(rules, 3, host5, 0, 1, false, 0)); /* ICMP from 203.0.113.5 */
+    CHECK(nbl_acl_match(rules, 3, host5, 0, 6, true, 22));
+    CHECK(nbl_acl_match(rules, 3, any, 0, 17, true, 53)); /* udp/53 from anywhere */
+    CHECK(!nbl_acl_match(rules, 3, any, 0, 17, true, 54));
     /* packet without port: a port rule cannot match */
-    CHECK(!nbl_acl_match(rules, 3, in1, 6, false, 0));
-    CHECK(nbl_acl_match(rules, 3, host5, 6, false, 0));
+    CHECK(!nbl_acl_match(rules, 3, in1, 0, 6, false, 0));
+    CHECK(nbl_acl_match(rules, 3, host5, 0, 6, false, 0));
     /* no rules = deny everything */
-    CHECK(!nbl_acl_match(NULL, 0, in1, 6, true, 80));
-    CHECK(!nbl_acl_match(rules, 0, in1, 6, true, 80));
+    CHECK(!nbl_acl_match(NULL, 0, in1, 0, 6, true, 80));
+    CHECK(!nbl_acl_match(rules, 0, in1, 0, 6, true, 80));
 
     /* DROP before ACCEPT, in either order */
     nbl_acl_rule_t dr[2] = {
         {.src = host5, .mask = m32},
         {.src = host5, .mask = m32, .proto = 6, .p0 = 22, .p1 = 22, .action = NBL_ACL_DROP},
     };
-    CHECK(!nbl_acl_match(dr, 2, host5, 6, true, 22));
-    CHECK(nbl_acl_match(dr, 2, host5, 6, true, 23));
-    CHECK(nbl_acl_match(dr, 2, host5, 17, true, 22)); /* the drop rule is TCP only */
-    CHECK(nbl_acl_match(dr, 2, host5, 1, false, 0));
+    CHECK(!nbl_acl_match(dr, 2, host5, 0, 6, true, 22));
+    CHECK(nbl_acl_match(dr, 2, host5, 0, 6, true, 23));
+    CHECK(nbl_acl_match(dr, 2, host5, 0, 17, true, 22)); /* the drop rule is TCP only */
+    CHECK(nbl_acl_match(dr, 2, host5, 0, 1, false, 0));
     nbl_acl_rule_t rd[2] = {dr[1], dr[0]};
-    CHECK(!nbl_acl_match(rd, 2, host5, 6, true, 22));
-    CHECK(nbl_acl_match(rd, 2, host5, 6, true, 23));
-    CHECK(!nbl_acl_match(&dr[1], 1, host5, 6, true, 23)); /* a lone DROP rule passes nothing */
+    CHECK(!nbl_acl_match(rd, 2, host5, 0, 6, true, 22));
+    CHECK(nbl_acl_match(rd, 2, host5, 0, 6, true, 23));
+    CHECK(!nbl_acl_match(&dr[1], 1, host5, 0, 6, true, 23)); /* a lone DROP rule passes nothing */
     /* drop a whole subnet, accept tcp/80 from anywhere */
     nbl_acl_rule_t sub[2] = {
         {.proto = 6, .p0 = 80, .p1 = 80},
         {.src = ip4(198, 51, 100, 0), .mask = m24, .action = NBL_ACL_DROP},
     };
-    CHECK(!nbl_acl_match(sub, 2, in1, 6, true, 80));
-    CHECK(nbl_acl_match(sub, 2, out1, 6, true, 80));
-    CHECK(!nbl_acl_match(sub, 2, out1, 6, true, 81));
+    CHECK(!nbl_acl_match(sub, 2, in1, 0, 6, true, 80));
+    CHECK(nbl_acl_match(sub, 2, out1, 0, 6, true, 80));
+    CHECK(!nbl_acl_match(sub, 2, out1, 0, 6, true, 81));
     /* unknown action values count as DROP */
     nbl_acl_rule_t odd[2] = {{0}, {.action = 7}};
-    CHECK(!nbl_acl_match(odd, 2, any, 6, true, 80));
+    CHECK(!nbl_acl_match(odd, 2, any, 0, 6, true, 80));
 
     /* port ranges are inclusive */
     nbl_acl_rule_t rng = {.proto = 6, .p0 = 8000, .p1 = 8080};
-    CHECK(!nbl_acl_match(&rng, 1, any, 6, true, 7999));
-    CHECK(nbl_acl_match(&rng, 1, any, 6, true, 8000));
-    CHECK(nbl_acl_match(&rng, 1, any, 6, true, 8080));
-    CHECK(!nbl_acl_match(&rng, 1, any, 6, true, 8081));
+    CHECK(!nbl_acl_match(&rng, 1, any, 0, 6, true, 7999));
+    CHECK(nbl_acl_match(&rng, 1, any, 0, 6, true, 8000));
+    CHECK(nbl_acl_match(&rng, 1, any, 0, 6, true, 8080));
+    CHECK(!nbl_acl_match(&rng, 1, any, 0, 6, true, 8081));
     /* protocol: any vs. specific; ICMP rules have no ports */
     nbl_acl_rule_t anyp = {.src = host5, .mask = m32, .p0 = 443, .p1 = 443};
-    CHECK(nbl_acl_match(&anyp, 1, host5, 6, true, 443));
-    CHECK(nbl_acl_match(&anyp, 1, host5, 17, true, 443));
-    CHECK(!nbl_acl_match(&anyp, 1, host5, 1, false, 0)); /* port rule, ICMP has no port */
+    CHECK(nbl_acl_match(&anyp, 1, host5, 0, 6, true, 443));
+    CHECK(nbl_acl_match(&anyp, 1, host5, 0, 17, true, 443));
+    CHECK(!nbl_acl_match(&anyp, 1, host5, 0, 1, false, 0)); /* port rule, ICMP has no port */
     nbl_acl_rule_t icmp = {.proto = 1};
-    CHECK(nbl_acl_match(&icmp, 1, any, 1, false, 0));
-    CHECK(!nbl_acl_match(&icmp, 1, any, 6, true, 0));
-    CHECK(!nbl_acl_match(&icmp, 1, any, 17, true, 7));
+    CHECK(nbl_acl_match(&icmp, 1, any, 0, 1, false, 0));
+    CHECK(!nbl_acl_match(&icmp, 1, any, 0, 6, true, 0));
+    CHECK(!nbl_acl_match(&icmp, 1, any, 0, 17, true, 7));
 }
 
 static void test_acl_filter(void)
@@ -770,6 +770,99 @@ static void test_acl_fragments(void)
     CHECK(passed == NBL_ACL_FRAG_ENTRIES);
 }
 
+/* routing peer: forwarded packets need a routed destination and a route rule */
+static void test_acl_forward(void)
+{
+    uint32_t me = ip4(100, 64, 0, 10), peer = ip4(100, 64, 0, 20), peer2 = ip4(100, 64, 0, 21);
+    uint32_t m32 = ip4(255, 255, 255, 255), m16 = ip4(255, 255, 0, 0), m24 = ip4(255, 255, 255, 0);
+    uint32_t lan = ip4(192, 168, 1, 0), lanhost = ip4(192, 168, 1, 5), inet = ip4(8, 8, 8, 8);
+    uint8_t b[NBL_ACL_HDR_MAX];
+    size_t n;
+    nbl_acl_state_t st;
+    nbl_acl_init(&st, me);
+    st.local_mask = m16;
+
+    nbl_acl_rule_t local_all = {0};
+    nbl_acl_net_t lan_net = {lan, m24};
+    /* route rule: peer -> 192.168.1.0/24, tcp/80 only */
+    nbl_acl_rule_t lan_web = {.src = peer, .mask = m32, .dst = lan, .dmask = m24, .proto = 6, .p0 = 80, .p1 = 80};
+    nbl_acl_policy_t pol = {&local_all, 1, &lan_web, 1, &lan_net, 1};
+
+    n = mkpkt(b, peer, lanhost, 6, 40000, 80, T_SYN);
+    CHECK(nbl_acl_check_ex(&st, &pol, b, n, 1));
+    CHECK(!nbl_acl_check(&st, &local_all, 1, b, n, 1)); /* the plain check never forwards */
+    n = mkpkt(b, peer, lanhost, 6, 40000, 22, T_SYN);
+    CHECK(!nbl_acl_check_ex(&st, &pol, b, n, 1)); /* port not allowed */
+    n = mkpkt(b, peer2, lanhost, 6, 40000, 80, T_SYN);
+    CHECK(!nbl_acl_check_ex(&st, &pol, b, n, 1)); /* source not allowed */
+    n = mkpkt(b, peer, inet, 6, 40000, 80, T_SYN);
+    CHECK(!nbl_acl_check_ex(&st, &pol, b, n, 1)); /* outside the routed network */
+    /* local rules do not open forwarding, route rules do not open local access */
+    nbl_acl_policy_t only_local = {&local_all, 1, NULL, 0, &lan_net, 1};
+    n = mkpkt(b, peer, lanhost, 6, 40000, 80, T_SYN);
+    CHECK(!nbl_acl_check_ex(&st, &only_local, b, n, 1));
+    nbl_acl_policy_t only_route = {NULL, 0, &lan_web, 1, &lan_net, 1};
+    n = mkpkt(b, peer, me, 6, 40000, 80, T_SYN);
+    CHECK(!nbl_acl_check_ex(&st, &only_route, b, n, 1));
+    /* a route rule for the right network but no served network: nothing is forwarded */
+    nbl_acl_policy_t no_nets = {NULL, 0, &lan_web, 1, NULL, 0};
+    n = mkpkt(b, peer, lanhost, 6, 40000, 80, T_SYN);
+    CHECK(!nbl_acl_check_ex(&st, &no_nets, b, n, 1));
+
+    /* exit node: 0.0.0.0/0 with the server's default permit (any source, any destination) */
+    nbl_acl_net_t def = {0, 0};
+    nbl_acl_rule_t permit = {0};
+    nbl_acl_policy_t exitp = {NULL, 0, &permit, 1, &def, 1};
+    n = mkpkt(b, peer, inet, 17, 5000, 53, 0);
+    CHECK(nbl_acl_check_ex(&st, &exitp, b, n, 1));
+    n = mkpkt(b, peer, inet, 1, 8, 7, 0);
+    CHECK(nbl_acl_check_ex(&st, &exitp, b, n, 1));
+    /* never back into the NetBird network, never to special addresses */
+    n = mkpkt(b, peer, peer2, 6, 40000, 80, T_SYN);
+    CHECK(!nbl_acl_check_ex(&st, &exitp, b, n, 1));
+    n = mkpkt(b, peer, ip4(100, 64, 255, 255), 17, 1, 2, 0);
+    CHECK(!nbl_acl_check_ex(&st, &exitp, b, n, 1));
+    n = mkpkt(b, peer, ip4(255, 255, 255, 255), 17, 1, 2, 0);
+    CHECK(!nbl_acl_check_ex(&st, &exitp, b, n, 1));
+    n = mkpkt(b, peer, ip4(224, 0, 0, 251), 17, 5353, 5353, 0);
+    CHECK(!nbl_acl_check_ex(&st, &exitp, b, n, 1));
+    n = mkpkt(b, peer, ip4(127, 0, 0, 1), 6, 1, 2, T_SYN);
+    CHECK(!nbl_acl_check_ex(&st, &exitp, b, n, 1));
+    n = mkpkt(b, peer, ip4(0, 1, 2, 3), 6, 1, 2, T_SYN);
+    CHECK(!nbl_acl_check_ex(&st, &exitp, b, n, 1));
+    /* our own address still needs a local rule */
+    n = mkpkt(b, peer, me, 6, 40000, 80, T_SYN);
+    CHECK(!nbl_acl_check_ex(&st, &exitp, b, n, 1));
+    /* route DROP wins over the permit */
+    nbl_acl_rule_t two[2] = {permit, {.dst = lan, .dmask = m24, .action = NBL_ACL_DROP}};
+    nbl_acl_policy_t exitd = {NULL, 0, two, 2, &def, 1};
+    n = mkpkt(b, peer, lanhost, 6, 40000, 80, T_SYN);
+    CHECK(!nbl_acl_check_ex(&st, &exitd, b, n, 1));
+    n = mkpkt(b, peer, inet, 6, 40000, 80, T_SYN);
+    CHECK(nbl_acl_check_ex(&st, &exitd, b, n, 1));
+    /* conntrack is for our own address only: a tracked connection to a peer does not open
+     * forwarding of a packet that happens to carry the same ports */
+    n = mkpkt(b, me, peer, 6, 80, 40000, T_SYN);
+    nbl_acl_track(&st, b, n, 1);
+    n = mkpkt(b, peer, lanhost, 6, 40000, 80, T_SYN | T_ACK);
+    CHECK(!nbl_acl_check_ex(&st, &only_local, b, n, 1));
+    /* fragments: the trailing fragment inherits the first one's verdict, routed or not */
+    n = mkpkt(b, peer, inet, 17, 5000, 53, 0);
+    mkfrag(b, 77, 0, true);
+    CHECK(nbl_acl_check_ex(&st, &exitp, b, n, 2));
+    mkfrag(b, 77, 185, false);
+    CHECK(nbl_acl_check_ex(&st, &exitp, b, 20, 2));
+    CHECK(!nbl_acl_check_ex(&st, &pol, b, 20, 2)); /* destination outside the routed network */
+
+    /* the destination test used without filtering */
+    CHECK(nbl_acl_dst_ok(&st, &pol, me));
+    CHECK(nbl_acl_dst_ok(&st, &pol, lanhost));
+    CHECK(!nbl_acl_dst_ok(&st, &pol, inet));
+    CHECK(!nbl_acl_dst_ok(&st, &pol, peer));
+    CHECK(nbl_acl_dst_ok(&st, &exitp, inet));
+    CHECK(!nbl_acl_dst_ok(&st, NULL, inet));
+}
+
 int main(void)
 {
     test_wire();
@@ -782,6 +875,7 @@ int main(void)
     test_acl_timeouts();
     test_acl_lru();
     test_acl_fragments();
+    test_acl_forward();
     if (fails) {
         printf("test_units: %d of %d checks FAILED\n", fails, checks);
         return 1;

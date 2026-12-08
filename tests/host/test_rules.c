@@ -144,6 +144,7 @@ static void w_map_head(buf_t *map, uint64_t serial, const char *address)
 
 static nbl_nm_peer_t g_peers[4];
 static nbl_acl_rule_t g_rules[8];
+static nbl_acl_rule_t g_rrules[6];
 static nbl_netmap_t g_nm;
 
 static int decode(const buf_t *msg, int max_rules)
@@ -162,10 +163,13 @@ static int decode(const buf_t *msg, int max_rules)
     }
     memset(&g_nm, 0, sizeof(g_nm));
     memset(g_rules, 0xee, sizeof(g_rules));
+    memset(g_rrules, 0xee, sizeof(g_rrules));
     g_nm.peers = g_peers;
     g_nm.max_peers = 4;
     g_nm.rules = g_rules;
     g_nm.max_rules = max_rules;
+    g_nm.route_rules = g_rrules;
+    g_nm.max_route_rules = 6;
     g_nm.own_key = KEY_OWN;
     return nbl_netmap_decode(msg->b, msg->n, &g_nm);
 }
@@ -389,8 +393,8 @@ static void test_rule_truncation(void)
         drops += g_rules[i].action == NBL_ACL_DROP;
     }
     CHECK(drops == 2);
-    CHECK(!nbl_acl_match(g_rules, (size_t)g_nm.n_rules, ip("100.64.2.1"), 6, true, 80));
-    CHECK(nbl_acl_match(g_rules, (size_t)g_nm.n_rules, ip("100.64.1.1"), 6, true, 80));
+    CHECK(!nbl_acl_match(g_rules, (size_t)g_nm.n_rules, ip("100.64.2.1"), 0, 6, true, 80));
+    CHECK(nbl_acl_match(g_rules, (size_t)g_nm.n_rules, ip("100.64.1.1"), 0, 6, true, 80));
     /* more DROP rules than fit: fail closed, nothing passes */
     w_map_head(&map, 1, "100.64.0.1/16");
     w_rule(&map, &(fw_t){.peer_ip = "0.0.0.0", .proto = ALL});
@@ -522,6 +526,172 @@ static void test_config(void)
     CHECK(g_nm.peers == g_peers && g_nm.rules == g_rules && g_nm.max_rules == 8);
 }
 
+/* Route: Network=2 NetworkType=3 Peer=4 Masquerade=6 (ID=1, NetID=7 and Metric=5 are skipped) */
+static void w_route(buf_t *map, const char *network, int type, const char *peer, bool masq)
+{
+    buf_t m = {.n = 0};
+    w_str(&m, 1, "route-id-that-is-skipped");
+    if (network) {
+        w_str(&m, 2, network);
+    }
+    if (type) {
+        w_int(&m, 3, (uint64_t)type);
+    }
+    if (peer) {
+        w_str(&m, 4, peer);
+    }
+    w_int(&m, 5, 9999);
+    if (masq) {
+        w_int(&m, 6, 1);
+    }
+    w_str(&m, 7, "net-id");
+    w_msg(map, 5, &m);
+}
+
+/* RouteFirewallRule: sourceRanges=1 action=2 destination=3 protocol=4 portInfo=5 isDynamic=6
+ * domains=7 customProtocol=8 PolicyID=9 RouteID=10 */
+typedef struct {
+    const char *src[6];
+    int action;
+    const char *dest;
+    int proto;
+    int pi; /* 0 none, 1 port, 2 range */
+    uint32_t pi_a, pi_b;
+    bool dynamic;
+    uint32_t custom;
+} rfw_t;
+
+static void w_rrule(buf_t *map, const rfw_t *r)
+{
+    buf_t m = {.n = 0};
+    for (int i = 0; i < 6 && r->src[i]; i++) {
+        w_str(&m, 1, r->src[i]);
+    }
+    if (r->action) {
+        w_int(&m, 2, (uint64_t)r->action);
+    }
+    if (r->dest) {
+        w_str(&m, 3, r->dest);
+    }
+    if (r->proto) {
+        w_int(&m, 4, (uint64_t)r->proto);
+    }
+    if (r->pi) {
+        buf_t pi = {.n = 0};
+        if (r->pi == 1) {
+            w_int(&pi, 1, r->pi_a);
+        } else {
+            buf_t rg = {.n = 0};
+            w_int(&rg, 1, r->pi_a);
+            w_int(&rg, 2, r->pi_b);
+            w_msg(&pi, 2, &rg);
+        }
+        w_msg(&m, 5, &pi);
+    }
+    if (r->dynamic) {
+        w_int(&m, 6, 1);
+        w_str(&m, 7, "example.com");
+    }
+    if (r->custom) {
+        w_int(&m, 8, r->custom);
+    }
+    w_str(&m, 9, "policy-id");
+    w_str(&m, 10, "route-id");
+    w_msg(map, 10, &m);
+}
+
+static bool rrule_is(int i, const char *src, unsigned spfx, const char *dst, unsigned dpfx, uint8_t proto,
+                     uint16_t p0, uint16_t p1, uint8_t action)
+{
+    const nbl_acl_rule_t *r = &g_rrules[i];
+    uint32_t sm = spfx ? htonl(0xffffffffu << (32 - spfx)) : 0, dm = dpfx ? htonl(0xffffffffu << (32 - dpfx)) : 0;
+    return r->src == ip(src) && r->mask == sm && r->dst == ip(dst) && r->dmask == dm && r->proto == proto &&
+           r->p0 == p0 && r->p1 == p1 && r->action == action;
+}
+
+static void test_routes(void)
+{
+    static buf_t map, msg;
+    w_map_head(&map, 3, "100.64.0.1/16");
+    w_route(&map, "0.0.0.0/0", 1, KEY_OWN, true);            /* exit node */
+    w_route(&map, "192.168.1.77/24", 1, KEY_OWN, false);     /* host bits are cleared */
+    w_route(&map, "192.168.1.0/24", 1, KEY_OWN, true);       /* same network again: masquerade merges */
+    w_route(&map, "10.0.0.0/8", 1, KEY_A, true);             /* another peer's route: ignored */
+    w_route(&map, "fd00::/64", 2, KEY_OWN, true);            /* IPv6: unsupported */
+    w_route(&map, "invalid/Prefix", 3, KEY_OWN, true);       /* domain route: unsupported */
+    w_route(&map, "172.16.0.0", 1, KEY_OWN, true);           /* no prefix length: unsupported */
+    w_route(&map, "172.16.0.0/12", 1, NULL, true);           /* no peer */
+    /* default permit of a route without access control groups */
+    w_rrule(&map, &(rfw_t){.src = {"0.0.0.0/0"}, .dest = "0.0.0.0/0", .proto = ALL});
+    w_rrule(&map, &(rfw_t){.src = {"::/0"}, .dest = "::/0", .proto = ALL});         /* IPv6: skipped */
+    /* a policy: two peers to the LAN on tcp/80 and udp 5000-5010 */
+    w_rrule(&map, &(rfw_t){.src = {"100.64.0.2/32", "fd00::2/128", "100.64.0.3/32"}, .dest = "192.168.1.0/24",
+                           .proto = TCP, .pi = 1, .pi_a = 80});
+    w_rrule(&map, &(rfw_t){.src = {"100.64.0.2/32"}, .dest = "192.168.1.0/24", .proto = UDP, .pi = 2,
+                           .pi_a = 5000, .pi_b = 5010});
+    w_rrule(&map, &(rfw_t){.src = {"0.0.0.0/0"}, .dest = "0.0.0.0/0", .dynamic = true}); /* domain route */
+    w_sync(&msg, &map);
+    CHECK(decode(&msg, 8) == 0);
+    CHECK(g_nm.routes_total == 8 && g_nm.routes_mine == 6 && g_nm.routes_unsupported == 3);
+    CHECK(g_nm.n_routes == 2 && g_nm.routes_truncated == 0);
+    CHECK(g_nm.routes[0].net == 0 && g_nm.routes[0].prefix == 0 && g_nm.routes[0].masquerade);
+    CHECK(g_nm.routes[1].net == ip("192.168.1.0") && g_nm.routes[1].prefix == 24 && g_nm.routes[1].masquerade);
+    CHECK(g_nm.rfw_total == 5 && g_nm.rfw_skipped == 2 && g_nm.rfw_malformed == 0 && !g_nm.route_deny_lost);
+    CHECK(g_nm.n_route_rules == 4);
+    CHECK(rrule_is(0, "0.0.0.0", 0, "0.0.0.0", 0, 0, 0, 0, NBL_ACL_ACCEPT));
+    CHECK(rrule_is(1, "100.64.0.2", 32, "192.168.1.0", 24, 6, 80, 80, NBL_ACL_ACCEPT));
+    CHECK(rrule_is(2, "100.64.0.3", 32, "192.168.1.0", 24, 6, 80, 80, NBL_ACL_ACCEPT));
+    CHECK(rrule_is(3, "100.64.0.2", 32, "192.168.1.0", 24, 17, 5000, 5010, NBL_ACL_ACCEPT));
+    /* routes do not disturb the inbound rules */
+    CHECK(g_nm.n_rules == 0 && g_nm.fw_total == 0);
+
+    /* malformed route rules are skipped, an unreadable DROP disables forwarding */
+    w_map_head(&map, 4, "100.64.0.1/16");
+    w_route(&map, "192.168.1.0/24", 1, KEY_OWN, false);
+    w_rrule(&map, &(rfw_t){.src = {"0.0.0.0/0"}, .dest = "192.168.1.0/24", .proto = ALL});
+    w_rrule(&map, &(rfw_t){.dest = "192.168.1.0/24", .proto = ALL});                  /* no source */
+    w_rrule(&map, &(rfw_t){.src = {"0.0.0.0/0"}, .proto = ALL});                     /* no destination */
+    w_rrule(&map, &(rfw_t){.src = {"0.0.0.0/0"}, .dest = "192.168.1.0", .proto = ALL}); /* no prefix */
+    w_rrule(&map, &(rfw_t){.src = {"300.0.0.0/8"}, .dest = "192.168.1.0/24", .proto = ALL});
+    w_rrule(&map, &(rfw_t){.src = {"0.0.0.0/0"}, .dest = "192.168.1.0/24", .proto = ICMP, .pi = 1, .pi_a = 80});
+    w_rrule(&map, &(rfw_t){.src = {"0.0.0.0/0"}, .dest = "192.168.1.0/24", .proto = CUSTOM}); /* protocol 0 */
+    w_rrule(&map, &(rfw_t){.src = {"0.0.0.0/0"}, .dest = "192.168.1.0/24", .proto = 9});
+    w_sync(&msg, &map);
+    CHECK(decode(&msg, 8) == 0 && g_nm.n_routes == 1);
+    CHECK(g_nm.rfw_total == 8 && g_nm.rfw_malformed == 7 && g_nm.n_route_rules == 1 && !g_nm.route_deny_lost);
+    w_rrule(&map, &(rfw_t){.src = {"100.64.0.9/32"}, .action = DROP, .dest = "192.168.1.0", .proto = ALL});
+    w_sync(&msg, &map);
+    CHECK(decode(&msg, 8) == 0 && g_nm.route_deny_lost && g_nm.n_route_rules == 0);
+
+    /* more routes and route rules than fit; a DROP takes the place of an ACCEPT */
+    w_map_head(&map, 5, "100.64.0.1/16");
+    char net[32];
+    for (int i = 0; i < NBL_NM_MAX_ROUTES + 2; i++) {
+        snprintf(net, sizeof(net), "10.%d.0.0/16", i);
+        w_route(&map, net, 1, KEY_OWN, false);
+    }
+    for (int i = 0; i < 7; i++) {
+        w_rrule(&map, &(rfw_t){.src = {"100.64.0.2/32"}, .dest = "10.0.0.0/8", .proto = TCP, .pi = 1,
+                               .pi_a = (uint32_t)(1000 + i)});
+    }
+    w_rrule(&map, &(rfw_t){.src = {"100.64.0.3/32"}, .action = DROP, .dest = "10.0.0.0/8", .proto = ALL});
+    w_sync(&msg, &map);
+    CHECK(decode(&msg, 8) == 0);
+    CHECK(g_nm.n_routes == NBL_NM_MAX_ROUTES && g_nm.routes_truncated == 2);
+    CHECK(g_nm.n_route_rules == 6 && g_nm.rfw_truncated == 2 && !g_nm.route_deny_lost);
+    CHECK(rrule_is(5, "100.64.0.3", 32, "10.0.0.0", 8, 0, 0, 0, NBL_ACL_DROP));
+
+    /* without a route rule table (routing disabled) route rules are dropped, routes still decoded */
+    w_map_head(&map, 6, "100.64.0.1/16");
+    w_route(&map, "0.0.0.0/0", 1, KEY_OWN, true);
+    w_rrule(&map, &(rfw_t){.src = {"0.0.0.0/0"}, .dest = "0.0.0.0/0", .proto = ALL});
+    w_sync(&msg, &map);
+    memset(&g_nm, 0, sizeof(g_nm));
+    g_nm.own_key = KEY_OWN;
+    CHECK(nbl_netmap_decode(msg.b, msg.n, &g_nm) == 0);
+    CHECK(g_nm.routes_mine == 1 && g_nm.n_routes == 1 && g_nm.n_route_rules == 0 && g_nm.rfw_truncated == 1);
+}
+
 int main(void)
 {
     test_parsers();
@@ -532,6 +702,7 @@ int main(void)
     test_rule_truncation();
     test_peers();
     test_config();
+    test_routes();
     printf("test_rules: %d checks, %d failures\n", checks, fails);
     return fails ? 1 : 0;
 }

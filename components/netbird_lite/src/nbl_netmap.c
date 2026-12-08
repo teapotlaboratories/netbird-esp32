@@ -233,30 +233,52 @@ static bool cb_src_prefix(pb_istream_t *s, const pb_field_t *f, void **arg)
 
 /* ============================== Rule conversion ============================== */
 
-static void add_rule(nbl_netmap_t *nm, const nbl_acl_rule_t *r)
+/* Where converted rules go: the inbound rule table or the route rule table. */
+typedef struct {
+    nbl_acl_rule_t *a;
+    int max;
+    int *n;
+    int *truncated;
+    int *malformed;
+    bool *deny_lost;
+} rule_out_t;
+
+static rule_out_t out_inbound(nbl_netmap_t *nm)
 {
-    if (nm->n_rules < nm->max_rules) {
-        nm->rules[nm->n_rules++] = *r;
+    return (rule_out_t){nm->rules, nm->max_rules, &nm->n_rules, &nm->fw_truncated, &nm->fw_malformed,
+                        &nm->deny_lost};
+}
+
+static rule_out_t out_route(nbl_netmap_t *nm)
+{
+    return (rule_out_t){nm->route_rules, nm->max_route_rules, &nm->n_route_rules, &nm->rfw_truncated,
+                        &nm->rfw_malformed, &nm->route_deny_lost};
+}
+
+static void add_rule(const rule_out_t *o, const nbl_acl_rule_t *r)
+{
+    if (*o->n < o->max) {
+        o->a[(*o->n)++] = *r;
         return;
     }
-    nm->fw_truncated++;
+    (*o->truncated)++;
     if (r->action == NBL_ACL_DROP) {
         /* a deny must not get lost to truncation: it takes the place of an ACCEPT entry */
-        for (int i = nm->n_rules - 1; i >= 0; i--) {
-            if (nm->rules[i].action != NBL_ACL_DROP) {
-                nm->rules[i] = *r;
+        for (int i = *o->n - 1; i >= 0; i--) {
+            if (o->a[i].action != NBL_ACL_DROP) {
+                o->a[i] = *r;
                 return;
             }
         }
-        nm->deny_lost = true;
+        *o->deny_lost = true;
     }
 }
 
-static void reject_rule(nbl_netmap_t *nm, bool drop)
+static void reject_rule(const rule_out_t *o, bool drop)
 {
-    nm->fw_malformed++;
+    (*o->malformed)++;
     if (drop) {
-        nm->deny_lost = true;
+        *o->deny_lost = true;
     }
 }
 
@@ -264,10 +286,10 @@ static void reject_rule(nbl_netmap_t *nm, bool drop)
  * unless it is empty (no selection, port 0 or the range 0-0, which the server sends for "all
  * ports"), then the legacy Port string ("" = any port). Ranges need a NetBird version >= 0.48.0,
  * so the server converts them for netbird-lite (single ports only, see NBL_VERSION). */
-static bool rule_ports(const management_FirewallRule *fr, const rule_ctx_t *rc, uint16_t *p0, uint16_t *p1)
+static bool rule_ports(bool has_pi, const management_PortInfo *pi, const nbl_pb_str_t *port_arg,
+                       uint16_t *p0, uint16_t *p1)
 {
-    if (fr->has_PortInfo) {
-        const management_PortInfo *pi = &fr->PortInfo;
+    if (has_pi) {
         if (pi->which_portSelection == management_PortInfo_port_tag && pi->portSelection.port != 0) {
             if (pi->portSelection.port > 65535) {
                 return false;
@@ -287,14 +309,11 @@ static bool rule_ports(const management_FirewallRule *fr, const rule_ctx_t *rc, 
             }
         }
     }
-    if (rc->port_arg.bad) {
-        return false;
-    }
-    if (!rc->port[0]) {
+    if (!port_arg || !port_arg->buf[0]) {
         *p0 = *p1 = 0;
-        return true;
+        return !port_arg || !port_arg->bad;
     }
-    const char *p = rc->port;
+    const char *p = port_arg->buf;
     uint32_t v;
     if (!parse_dec(&p, 5, 65535, &v) || *p || v == 0) {
         return false;
@@ -303,13 +322,43 @@ static bool rule_ports(const management_FirewallRule *fr, const rule_ctx_t *rc, 
     return true;
 }
 
+/* Action and protocol, shared by both rule kinds. false: the rule was rejected (counted). */
+static bool rule_action(const rule_out_t *o, management_RuleAction a, bool *drop)
+{
+    switch (a) {
+    case management_RuleAction_RA_ACCEPT: *drop = false; return true;
+    case management_RuleAction_RA_DROP: *drop = true; return true;
+    default: reject_rule(o, true); return false; /* unknown action: may have been a deny */
+    }
+}
+
+static bool rule_proto(const rule_out_t *o, management_RuleProtocol rp, uint32_t custom, bool drop,
+                       uint8_t *proto)
+{
+    switch (rp) {
+    case management_RuleProtocol_RP_ALL: *proto = 0; return true;
+    case management_RuleProtocol_RP_TCP: *proto = 6; return true;
+    case management_RuleProtocol_RP_UDP: *proto = 17; return true;
+    case management_RuleProtocol_RP_ICMP: *proto = 1; return true;
+    case management_RuleProtocol_RP_CUSTOM:
+        if (custom < 1 || custom > 255) {
+            break; /* 0 would mean "any protocol" */
+        }
+        *proto = (uint8_t)custom;
+        return true;
+    default: break;
+    }
+    reject_rule(o, drop);
+    return false;
+}
+
 static void convert_rule(nbl_netmap_t *nm, const management_FirewallRule *fr, const rule_ctx_t *rc)
 {
+    rule_out_t out = out_inbound(nm);
+    const rule_out_t *o = &out;
     bool drop;
-    switch (fr->Action) {
-    case management_RuleAction_RA_ACCEPT: drop = false; break;
-    case management_RuleAction_RA_DROP: drop = true; break;
-    default: reject_rule(nm, true); return; /* unknown action: may have been a deny */
+    if (!rule_action(o, fr->Action, &drop)) {
+        return;
     }
     /* Only inbound rules are enforced. Replies to connections the device opened pass the
      * connection tracking of nbl_acl, so outbound rules are not needed. */
@@ -318,34 +367,24 @@ static void convert_rule(nbl_netmap_t *nm, const management_FirewallRule *fr, co
         return;
     }
     if (fr->Direction != management_RuleDirection_RD_IN) {
-        reject_rule(nm, drop);
+        reject_rule(o, drop);
         return;
     }
     uint8_t proto;
-    switch (fr->Protocol) {
-    case management_RuleProtocol_RP_ALL: proto = 0; break;
-    case management_RuleProtocol_RP_TCP: proto = 6; break;
-    case management_RuleProtocol_RP_UDP: proto = 17; break;
-    case management_RuleProtocol_RP_ICMP: proto = 1; break;
-    case management_RuleProtocol_RP_CUSTOM:
-        if (fr->customProtocol < 1 || fr->customProtocol > 255) {
-            reject_rule(nm, drop); /* 0 would mean "any protocol" */
-            return;
-        }
-        proto = (uint8_t)fr->customProtocol;
-        break;
-    default: reject_rule(nm, drop); return;
+    if (!rule_proto(o, fr->Protocol, fr->customProtocol, drop, &proto)) {
+        return;
     }
     nbl_acl_rule_t r = {0};
     r.proto = proto;
     r.action = drop ? NBL_ACL_DROP : NBL_ACL_ACCEPT;
-    if (!rule_ports(fr, rc, &r.p0, &r.p1) || ((r.p0 || r.p1) && proto != 0 && proto != 6 && proto != 17)) {
-        reject_rule(nm, drop); /* unparsable, or ports for a protocol without ports */
+    if (!rule_ports(fr->has_PortInfo, &fr->PortInfo, &rc->port_arg, &r.p0, &r.p1) ||
+        ((r.p0 || r.p1) && proto != 0 && proto != 6 && proto != 17)) {
+        reject_rule(o, drop); /* unparsable, or ports for a protocol without ports */
         return;
     }
     if (rc->n_src_all > 0) { /* sourcePrefixes supersede PeerIP */
         if (rc->src_bad) {
-            reject_rule(nm, drop);
+            reject_rule(o, drop);
             return;
         }
         if (rc->n_src == 0) {
@@ -355,12 +394,12 @@ static void convert_rule(nbl_netmap_t *nm, const management_FirewallRule *fr, co
         for (int i = 0; i < rc->n_src; i++) {
             memcpy(&r.src, rc->src[i], 4);
             r.mask = nbl_nm_mask4(rc->src[i][4]);
-            add_rule(nm, &r);
+            add_rule(o, &r);
         }
         return;
     }
     if (rc->peer_ip_arg.bad) {
-        reject_rule(nm, drop);
+        reject_rule(o, drop);
         return;
     }
     if (strchr(rc->peer_ip, ':')) {
@@ -370,7 +409,7 @@ static void convert_rule(nbl_netmap_t *nm, const management_FirewallRule *fr, co
     uint32_t ip;
     int pfx;
     if (!nbl_nm_parse_ip4(rc->peer_ip, &ip, &pfx)) {
-        reject_rule(nm, drop); /* also an empty PeerIP: no source is not "any source" */
+        reject_rule(o, drop); /* also an empty PeerIP: no source is not "any source" */
         return;
     }
     if (pfx < 0) {
@@ -378,7 +417,7 @@ static void convert_rule(nbl_netmap_t *nm, const management_FirewallRule *fr, co
     }
     r.src = ip;
     r.mask = nbl_nm_mask4((unsigned)pfx);
-    add_rule(nm, &r);
+    add_rule(o, &r);
 }
 
 static bool cb_fw_rule(pb_istream_t *s, const pb_field_t *f, void **arg)
@@ -398,10 +437,180 @@ static bool cb_fw_rule(pb_istream_t *s, const pb_field_t *f, void **arg)
     fr.sourcePrefixes.arg = &rc;
     nm->fw_total++;
     if (!pb_decode(s, management_FirewallRule_fields, &fr)) {
-        reject_rule(nm, true); /* unreadable: it may have been a deny */
+        rule_out_t o = out_inbound(nm);
+        reject_rule(&o, true); /* unreadable: it may have been a deny */
         return skip_rest(s);
     }
     convert_rule(nm, &fr, &rc);
+    return true;
+}
+
+/* ============================== Routes (routing peer) ============================== */
+
+#define NBL_NET_TYPE_IPV4 1 /* route.NetworkType: 1 IPv4, 2 IPv6, 3 domain */
+
+typedef struct {
+    char network[48];
+    nbl_pb_str_t network_arg;
+    char peer[NBL_NM_KEY_CAP];
+    nbl_pb_str_t peer_arg;
+} route_ctx_t;
+
+static bool cb_route(pb_istream_t *s, const pb_field_t *f, void **arg)
+{
+    (void)f;
+    nbl_netmap_t *nm = *arg;
+    route_ctx_t rc;
+    memset(&rc, 0, sizeof(rc));
+    rc.network_arg = (nbl_pb_str_t){rc.network, sizeof(rc.network), false, false};
+    rc.peer_arg = (nbl_pb_str_t){rc.peer, sizeof(rc.peer), false, false};
+    management_Route r = management_Route_init_zero;
+    r.Network.funcs.decode = nbl_pb_decode_str;
+    r.Network.arg = &rc.network_arg;
+    r.Peer.funcs.decode = nbl_pb_decode_str;
+    r.Peer.arg = &rc.peer_arg;
+    nm->routes_total++;
+    if (!pb_decode(s, management_Route_fields, &r)) {
+        return skip_rest(s); /* unreadable: whoever serves it, we do not */
+    }
+    if (!nm->own_key || rc.peer_arg.bad || strcmp(rc.peer, nm->own_key) != 0) {
+        return true; /* served by another peer: netbird-lite does not use routes as a client */
+    }
+    nm->routes_mine++;
+    uint32_t ip;
+    int pfx;
+    if (r.NetworkType != NBL_NET_TYPE_IPV4 || rc.network_arg.bad ||
+        !nbl_nm_parse_ip4(rc.network, &ip, &pfx) || pfx < 0) {
+        nm->routes_unsupported++;
+        return true;
+    }
+    ip &= nbl_nm_mask4((unsigned)pfx);
+    for (int i = 0; i < nm->n_routes; i++) {
+        if (nm->routes[i].net == ip && nm->routes[i].prefix == pfx) {
+            nm->routes[i].masquerade |= r.Masquerade; /* the same network in two routes */
+            return true;
+        }
+    }
+    if (nm->n_routes == NBL_NM_MAX_ROUTES) {
+        nm->routes_truncated++;
+        return true;
+    }
+    nm->routes[nm->n_routes++] = (nbl_nm_route_t){.net = ip, .prefix = (uint8_t)pfx, .masquerade = r.Masquerade};
+    return true;
+}
+
+typedef struct {
+    char dest[48];
+    nbl_pb_str_t dest_arg;
+    uint32_t src[NBL_NM_MAX_SOURCES];
+    uint8_t src_pfx[NBL_NM_MAX_SOURCES];
+    int n_src;     /* IPv4 entries */
+    int n_src_all; /* all sourceRanges entries */
+    bool src_bad;  /* invalid entry, or more IPv4 entries than fit */
+} rrule_ctx_t;
+
+/* RouteFirewallRule.sourceRanges: "a.b.c.d/n" (also "0.0.0.0/0"); IPv6 ranges are skipped. */
+static bool cb_route_src(pb_istream_t *s, const pb_field_t *f, void **arg)
+{
+    rrule_ctx_t *rc = *arg;
+    char buf[48];
+    nbl_pb_str_t a = {buf, sizeof(buf), false, false};
+    void *pa = &a;
+    if (!nbl_pb_decode_str(s, f, &pa)) {
+        return false;
+    }
+    rc->n_src_all++;
+    if (!a.bad && strchr(buf, ':')) {
+        return true; /* IPv6: never matches an IPv4 packet */
+    }
+    uint32_t ip;
+    int pfx;
+    if (a.bad || !nbl_nm_parse_ip4(buf, &ip, &pfx) || rc->n_src == NBL_NM_MAX_SOURCES) {
+        rc->src_bad = true;
+        return true;
+    }
+    if (pfx < 0) {
+        pfx = 32;
+    }
+    rc->src[rc->n_src] = ip;
+    rc->src_pfx[rc->n_src++] = (uint8_t)pfx;
+    return true;
+}
+
+static void convert_route_rule(nbl_netmap_t *nm, const management_RouteFirewallRule *fr, const rrule_ctx_t *rc)
+{
+    rule_out_t out = out_route(nm);
+    const rule_out_t *o = &out;
+    bool drop;
+    if (!rule_action(o, fr->action, &drop)) {
+        return;
+    }
+    if (fr->isDynamic) {
+        nm->rfw_skipped++; /* domain routes are not supported: nothing is forwarded for them */
+        return;
+    }
+    uint8_t proto;
+    if (!rule_proto(o, fr->protocol, fr->customProtocol, drop, &proto)) {
+        return;
+    }
+    nbl_acl_rule_t r = {0};
+    r.proto = proto;
+    r.action = drop ? NBL_ACL_DROP : NBL_ACL_ACCEPT;
+    if (!rule_ports(fr->has_portInfo, &fr->portInfo, NULL, &r.p0, &r.p1) ||
+        ((r.p0 || r.p1) && proto != 0 && proto != 6 && proto != 17)) {
+        reject_rule(o, drop);
+        return;
+    }
+    if (rc->dest_arg.bad) {
+        reject_rule(o, drop);
+        return;
+    }
+    if (strchr(rc->dest, ':')) {
+        nm->rfw_skipped++; /* IPv6 destination */
+        return;
+    }
+    uint32_t dip;
+    int dpfx;
+    if (!nbl_nm_parse_ip4(rc->dest, &dip, &dpfx) || dpfx < 0) {
+        reject_rule(o, drop); /* also an empty destination: none is not "any" */
+        return;
+    }
+    r.dmask = nbl_nm_mask4((unsigned)dpfx);
+    r.dst = dip & r.dmask;
+    if (rc->src_bad || rc->n_src_all == 0) {
+        reject_rule(o, drop); /* no source is not "any source" */
+        return;
+    }
+    if (rc->n_src == 0) {
+        nm->rfw_skipped++; /* IPv6 sources only */
+        return;
+    }
+    for (int i = 0; i < rc->n_src; i++) {
+        r.mask = nbl_nm_mask4(rc->src_pfx[i]);
+        r.src = rc->src[i] & r.mask;
+        add_rule(o, &r);
+    }
+}
+
+static bool cb_route_rule(pb_istream_t *s, const pb_field_t *f, void **arg)
+{
+    (void)f;
+    nbl_netmap_t *nm = *arg;
+    rrule_ctx_t rc;
+    memset(&rc, 0, sizeof(rc));
+    rc.dest_arg = (nbl_pb_str_t){rc.dest, sizeof(rc.dest), false, false};
+    management_RouteFirewallRule fr = management_RouteFirewallRule_init_zero;
+    fr.sourceRanges.funcs.decode = cb_route_src;
+    fr.sourceRanges.arg = &rc;
+    fr.destination.funcs.decode = nbl_pb_decode_str;
+    fr.destination.arg = &rc.dest_arg;
+    nm->rfw_total++;
+    if (!pb_decode(s, management_RouteFirewallRule_fields, &fr)) {
+        rule_out_t o = out_route(nm);
+        reject_rule(&o, true);
+        return skip_rest(s);
+    }
+    convert_route_rule(nm, &fr, &rc);
     return true;
 }
 
@@ -413,12 +622,16 @@ int nbl_netmap_decode(const uint8_t *buf, size_t len, nbl_netmap_t *nm)
     int max_peers = peers ? nm->max_peers : 0;
     nbl_acl_rule_t *rules = nm->rules;
     int max_rules = rules ? nm->max_rules : 0;
+    nbl_acl_rule_t *route_rules = nm->route_rules;
+    int max_route_rules = route_rules ? nm->max_route_rules : 0;
     const char *own_key = nm->own_key;
     memset(nm, 0, sizeof(*nm));
     nm->peers = peers;
     nm->max_peers = max_peers;
     nm->rules = rules;
     nm->max_rules = max_rules;
+    nm->route_rules = route_rules;
+    nm->max_route_rules = max_route_rules;
     nm->own_key = own_key;
 
     nbl_pb_str_t uri = {nm->signal_uri, sizeof(nm->signal_uri), false, false};
@@ -440,6 +653,10 @@ int nbl_netmap_decode(const uint8_t *buf, size_t len, nbl_netmap_t *nm)
     r.NetworkMap.remotePeers.arg = nm;
     r.NetworkMap.FirewallRules.funcs.decode = cb_fw_rule;
     r.NetworkMap.FirewallRules.arg = nm;
+    r.NetworkMap.Routes.funcs.decode = cb_route;
+    r.NetworkMap.Routes.arg = nm;
+    r.NetworkMap.routesFirewallRules.funcs.decode = cb_route_rule;
+    r.NetworkMap.routesFirewallRules.arg = nm;
 
     pb_istream_t is = pb_istream_from_buffer(buf, len);
     if (!pb_decode(&is, management_SyncResponse_fields, &r)) {
@@ -466,6 +683,9 @@ int nbl_netmap_decode(const uint8_t *buf, size_t len, nbl_netmap_t *nm)
     }
     if (nm->deny_lost) {
         nm->n_rules = 0;
+    }
+    if (nm->route_deny_lost) {
+        nm->n_route_rules = 0;
     }
     return 0;
 }

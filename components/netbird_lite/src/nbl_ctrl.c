@@ -144,6 +144,7 @@ static struct {
     bool ip_set;
     nbl_acl_rule_t *acl_pending; /* a rule set nbl_acl_set() refused, retried by tick() */
     int acl_pending_n;
+    bool routing_warned; /* routes for this device seen without CONFIG_NBL_ROUTING (logged once) */
 
     TaskHandle_t task;
     volatile bool stop;
@@ -895,6 +896,70 @@ static void acl_apply(const nbl_acl_rule_t *rules, int n)
     ESP_LOGW(TAG, "Firewall update failed, retrying");
 }
 
+#if CONFIG_NBL_ROUTING
+#define ROUTING 1
+#define MAX_ROUTE_RULES CONFIG_NBL_MAX_ROUTE_RULES
+#else
+#define ROUTING 0
+#define MAX_ROUTE_RULES 0
+#endif
+
+/* Routing peer: the IPv4 routes management assigns to this device and their firewall rules. On
+ * error the session restarts, which delivers the map again; until then the previous routes stay. */
+static void routes_apply(const nbl_netmap_t *nm)
+{
+    if (nm->routes_mine && !ROUTING) {
+        if (!C.routing_warned) {
+            ESP_LOGW(TAG, "%d route(s) assigned to this device ignored: enable CONFIG_NBL_ROUTING to "
+                          "act as a routing peer / exit node", nm->routes_mine);
+            C.routing_warned = true;
+        }
+        return;
+    }
+#if CONFIG_NBL_ROUTING
+    nbl_acl_net_t nets[NBL_NM_MAX_ROUTES];
+    bool masq = false;
+    for (int i = 0; i < nm->n_routes; i++) {
+        nets[i].mask = nbl_nm_mask4(nm->routes[i].prefix);
+        nets[i].net = nm->routes[i].net;
+        masq |= nm->routes[i].masquerade;
+    }
+    esp_err_t rc = nbl_route_set(nets, (size_t)nm->n_routes, nm->route_rules, (size_t)nm->n_route_rules, masq);
+    if (rc != ESP_OK) {
+        set_err("Applying the routes failed (%s), reconnecting", esp_err_to_name(rc));
+        C.restart = true;
+        return;
+    }
+    C.st.routes = nm->n_routes;
+    C.st.route_rules = nm->n_route_rules;
+    if (nm->routes_mine || C.st.routes) {
+        ESP_LOGI(TAG, "Routing peer: %d network(s)%s, %d route ACL entr%s from %d rule(s): %d not applicable, "
+                      "%d malformed",
+                 nm->n_routes, masq ? " (masquerade)" : "", nm->n_route_rules, nm->n_route_rules == 1 ? "y" : "ies",
+                 nm->rfw_total, nm->rfw_skipped, nm->rfw_malformed);
+        for (int i = 0; i < nm->n_routes; i++) {
+            const uint8_t *b = (const uint8_t *)&nm->routes[i].net;
+            ESP_LOGI(TAG, "  route %u.%u.%u.%u/%u%s", b[0], b[1], b[2], b[3], nm->routes[i].prefix,
+                     nm->routes[i].prefix == 0 ? " (exit node)" : "");
+        }
+    }
+    if (nm->routes_unsupported) {
+        ESP_LOGW(TAG, "%d route(s) not served: only IPv4 network routes are supported (no IPv6, no domains)",
+                 nm->routes_unsupported);
+    }
+    if (nm->routes_truncated) {
+        ESP_LOGW(TAG, "%d route(s) over the limit of %d not served", nm->routes_truncated, NBL_NM_MAX_ROUTES);
+    }
+    if (nm->rfw_truncated) {
+        ESP_LOGW(TAG, "Route firewall rules truncated: %d entr%s over CONFIG_NBL_MAX_ROUTE_RULES (%d) dropped",
+                 nm->rfw_truncated, nm->rfw_truncated == 1 ? "y" : "ies", MAX_ROUTE_RULES);
+    }
+    if (nm->route_deny_lost) {
+        ESP_LOGE(TAG, "A route DROP rule could not be applied: no traffic is forwarded");
+    }
+#endif
+}
+
 static void apply_map(const nbl_netmap_t *nm)
 {
     /* the address first, as the official client does: it may change without a new serial */
@@ -950,6 +1015,7 @@ static void apply_map(const nbl_netmap_t *nm)
     C.st.peers = n;
 
     acl_apply(nm->rules, nm->n_rules);
+    routes_apply(nm);
     ESP_LOGI(TAG, "Network map (serial %lu): %d peer(s), %d ACL entr%s from %d firewall rule(s): %d not "
                   "applicable, %d malformed",
              (unsigned long)nm->serial, n, nm->n_rules, nm->n_rules == 1 ? "y" : "ies", nm->fw_total, nm->fw_skipped,
@@ -971,7 +1037,8 @@ static void apply_sync(const uint8_t *pt, size_t len)
     nbl_netmap_t *nm = calloc(1, sizeof(*nm));
     nbl_nm_peer_t *peers = calloc(MAX_PEERS, sizeof(*peers));
     nbl_acl_rule_t *rules = calloc(CONFIG_NBL_MAX_RULES, sizeof(*rules));
-    if (!nm || !peers || !rules) {
+    nbl_acl_rule_t *route_rules = MAX_ROUTE_RULES ? calloc(MAX_ROUTE_RULES, sizeof(*route_rules)) : NULL;
+    if (!nm || !peers || !rules || (MAX_ROUTE_RULES && !route_rules)) {
         set_err("%s", "Out of memory for the network map, reconnecting");
         C.restart = true;
         goto done;
@@ -980,6 +1047,8 @@ static void apply_sync(const uint8_t *pt, size_t len)
     nm->max_peers = MAX_PEERS;
     nm->rules = rules;
     nm->max_rules = CONFIG_NBL_MAX_RULES;
+    nm->route_rules = route_rules;
+    nm->max_route_rules = MAX_ROUTE_RULES;
     nm->own_key = C.pub_b64;
     if (nbl_netmap_decode(pt, len, nm) < 0) {
         ESP_LOGW(TAG, "Cannot decode SyncResponse: %s", nm->error ? nm->error : "?");
@@ -1003,6 +1072,7 @@ static void apply_sync(const uint8_t *pt, size_t len)
         apply_map(nm);
     }
 done:
+    free(route_rules);
     free(rules);
     free(peers);
     free(nm);
@@ -1116,6 +1186,7 @@ static void tick(void)
     nbl_wg_stats(&ws);
     C.st.acl_pass = ws.acl_pass;
     C.st.acl_drop = ws.acl_drop;
+    C.st.fwd_pass = ws.fwd_pass;
     st_publish();
 }
 

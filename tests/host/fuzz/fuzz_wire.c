@@ -58,14 +58,16 @@ int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size)
      *    truncation paths run */
     {
         nbl_nm_peer_t peers[3];
-        nbl_acl_rule_t rules[7];
-        const int max_peers = data[0] & 3, max_rules = (data[0] >> 2) & 7;
+        nbl_acl_rule_t rules[7], rrules[3];
+        const int max_peers = data[0] & 3, max_rules = (data[0] >> 2) & 7, max_rrules = (data[0] >> 5) & 3;
         nbl_netmap_t nm;
         memset(&nm, 0, sizeof(nm));
         nm.peers = max_peers ? peers : NULL;
         nm.max_peers = max_peers;
         nm.rules = max_rules ? rules : NULL;
         nm.max_rules = max_rules;
+        nm.route_rules = max_rrules ? rrules : NULL;
+        nm.max_route_rules = max_rrules;
         nm.own_key = OWN_KEY;
         if (nbl_netmap_decode(data, size, &nm) == 0) {
             REQUIRE(nm.n_peers >= 0 && nm.n_peers <= max_peers && nm.n_rules >= 0 && nm.n_rules <= max_rules);
@@ -87,7 +89,28 @@ int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size)
             for (int i = 0; i < nm.n_rules; i++) {
                 const nbl_acl_rule_t *r = &rules[i];
                 REQUIRE(r->action == NBL_ACL_ACCEPT || r->action == NBL_ACL_DROP);
-                REQUIRE(is_prefix_mask(r->mask));
+                REQUIRE(is_prefix_mask(r->mask) && r->dmask == 0 && r->dst == 0);
+                REQUIRE(r->p0 <= r->p1 && (r->p0 == 0) == (r->p1 == 0));
+                REQUIRE(r->p0 == 0 || r->proto == 0 || r->proto == 6 || r->proto == 17);
+            }
+            /* routes and route rules */
+            REQUIRE(nm.n_route_rules >= 0 && nm.n_route_rules <= max_rrules);
+            REQUIRE(!nm.route_deny_lost || nm.n_route_rules == 0);
+            REQUIRE(nm.rfw_skipped + nm.rfw_malformed <= nm.rfw_total);
+            REQUIRE(nm.routes_mine <= nm.routes_total && nm.n_routes <= NBL_NM_MAX_ROUTES);
+            REQUIRE(nm.n_routes + nm.routes_unsupported + nm.routes_truncated <= nm.routes_mine);
+            for (int i = 0; i < nm.n_routes; i++) {
+                REQUIRE(nm.routes[i].prefix <= 32);
+                REQUIRE((nm.routes[i].net & ~nbl_nm_mask4(nm.routes[i].prefix)) == 0);
+                for (int j = 0; j < i; j++) {
+                    REQUIRE(nm.routes[i].net != nm.routes[j].net || nm.routes[i].prefix != nm.routes[j].prefix);
+                }
+            }
+            for (int i = 0; i < nm.n_route_rules; i++) {
+                const nbl_acl_rule_t *r = &rrules[i];
+                REQUIRE(r->action == NBL_ACL_ACCEPT || r->action == NBL_ACL_DROP);
+                REQUIRE(is_prefix_mask(r->mask) && is_prefix_mask(r->dmask));
+                REQUIRE((r->src & ~r->mask) == 0 && (r->dst & ~r->dmask) == 0);
                 REQUIRE(r->p0 <= r->p1 && (r->p0 == 0) == (r->p1 == 0));
                 REQUIRE(r->p0 == 0 || r->proto == 0 || r->proto == 6 || r->proto == 17);
             }

@@ -36,3 +36,11 @@ management.FirewallRule.sourcePrefixes  type:FT_CALLBACK
 
 management.NetworkMap.remotePeers       type:FT_CALLBACK
 management.NetworkMap.FirewallRules     type:FT_CALLBACK
+management.NetworkMap.Routes            type:FT_CALLBACK
+management.NetworkMap.routesFirewallRules type:FT_CALLBACK
+
+management.Route.Network                type:FT_CALLBACK
+management.Route.Peer                   type:FT_CALLBACK
+
+management.RouteFirewallRule.sourceRanges type:FT_CALLBACK
+management.RouteFirewallRule.destination  type:FT_CALLBACK

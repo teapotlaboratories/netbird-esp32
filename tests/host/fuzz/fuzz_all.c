@@ -56,7 +56,7 @@ int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size)
         if (r.p0 > r.p1) { uint16_t t = r.p0; r.p0 = r.p1; r.p1 = t; }
         r.action = data[2] >> 1;
         uint32_t src; memcpy(&src, data + 13, 4);
-        nbl_acl_match(&r, 1, src, data[3], data[2] & 1, (uint16_t)((data[0] << 8) | data[1]));
+        nbl_acl_match(&r, 1, src, 0, data[3], data[2] & 1, (uint16_t)((data[0] << 8) | data[1]));
     }
     return 0;
 }

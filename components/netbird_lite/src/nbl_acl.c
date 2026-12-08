@@ -73,10 +73,10 @@ static bool parse(const uint8_t *b, size_t len, pkt_t *p)
     return true;
 }
 
-static bool rule_hit(const nbl_acl_rule_t *r, uint32_t src, uint8_t proto, bool has_port,
-                     uint16_t dport)
+static bool rule_hit(const nbl_acl_rule_t *r, uint32_t src, uint32_t dst, uint8_t proto,
+                     bool has_port, uint16_t dport)
 {
-    if ((src & r->mask) != (r->src & r->mask)) {
+    if ((src & r->mask) != (r->src & r->mask) || (dst & r->dmask) != (r->dst & r->dmask)) {
         return false;
     }
     if (r->proto && r->proto != proto) {
@@ -90,7 +90,7 @@ static bool rule_hit(const nbl_acl_rule_t *r, uint32_t src, uint8_t proto, bool 
     return true;
 }
 
-bool nbl_acl_match(const nbl_acl_rule_t *rules, size_t n, uint32_t src, uint8_t proto,
+bool nbl_acl_match(const nbl_acl_rule_t *rules, size_t n, uint32_t src, uint32_t dst, uint8_t proto,
                    bool has_port, uint16_t dport)
 {
     if (!rules) {
@@ -98,7 +98,7 @@ bool nbl_acl_match(const nbl_acl_rule_t *rules, size_t n, uint32_t src, uint8_t 
     }
     bool accept = false;
     for (size_t i = 0; i < n; i++) {
-        if (rule_hit(&rules[i], src, proto, has_port, dport)) {
+        if (rule_hit(&rules[i], src, dst, proto, has_port, dport)) {
             if (rules[i].action != NBL_ACL_ACCEPT) {
                 return false; /* DROP wins regardless of rule order */
             }
@@ -237,12 +237,52 @@ static void frag_note(nbl_acl_state_t *st, const pkt_t *p, bool pass, uint32_t n
     *f = (nbl_frag_entry_t){.src = p->src, .since = now, .id = p->id, .proto = p->proto, .used = 1};
 }
 
+/* ---------------- Forwarding (routing peer) ---------------- */
+
+static bool forward_dst_ok(const nbl_acl_state_t *st, const nbl_acl_policy_t *pol, uint32_t dst)
+{
+    if (!pol || !pol->nets || !pol->nn) {
+        return false;
+    }
+    const uint8_t *d = (const uint8_t *)&dst;
+    /* 0.0.0.0/8, loopback, multicast and reserved/broadcast are never forwarded */
+    if (d[0] == 0 || d[0] == 127 || d[0] >= 224) {
+        return false;
+    }
+    /* nor back into the NetBird network: peers talk to each other directly */
+    if (st->local_mask && (dst & st->local_mask) == (st->local_ip & st->local_mask)) {
+        return false;
+    }
+    for (size_t i = 0; i < pol->nn; i++) {
+        if ((dst & pol->nets[i].mask) == pol->nets[i].net) {
+            return true;
+        }
+    }
+    return false;
+}
+
+bool nbl_acl_dst_ok(const nbl_acl_state_t *st, const nbl_acl_policy_t *pol, uint32_t dst)
+{
+    return st->local_ip && (dst == st->local_ip || forward_dst_ok(st, pol, dst));
+}
+
 bool nbl_acl_check(nbl_acl_state_t *st, const nbl_acl_rule_t *rules, size_t n,
                    const uint8_t *pkt, size_t len, uint32_t now)
 {
+    nbl_acl_policy_t pol = {.rules = rules, .n = n};
+    return nbl_acl_check_ex(st, &pol, pkt, len, now);
+}
+
+bool nbl_acl_check_ex(nbl_acl_state_t *st, const nbl_acl_policy_t *pol, const uint8_t *pkt,
+                      size_t len, uint32_t now)
+{
     pkt_t p;
-    /* only packets for our own address: never forward into other networks */
-    if (!parse(pkt, len, &p) || !st->local_ip || p.dst != st->local_ip) {
+    if (!parse(pkt, len, &p) || !st->local_ip) {
+        return false;
+    }
+    /* our own address, or a network we route for other peers; nothing else */
+    bool local = p.dst == st->local_ip;
+    if (!local && !forward_dst_ok(st, pol, p.dst)) {
         return false;
     }
     if (!p.first) {
@@ -254,8 +294,10 @@ bool nbl_acl_check(nbl_acl_state_t *st, const nbl_acl_rule_t *rules, size_t n,
     bool pass;
     if (tcpudp && !p.l4) {
         pass = false; /* the ports cannot be checked (tiny first fragment, truncated packet) */
+    } else if (local) {
+        pass = ct_reply(st, &p, now) || nbl_acl_match(pol->rules, pol->n, p.src, p.dst, p.proto, tcpudp, p.dport);
     } else {
-        pass = ct_reply(st, &p, now) || nbl_acl_match(rules, n, p.src, p.proto, tcpudp, p.dport);
+        pass = nbl_acl_match(pol->route_rules, pol->rn, p.src, p.dst, p.proto, tcpudp, p.dport);
     }
     if (p.more) {
         frag_note(st, &p, pass, now);

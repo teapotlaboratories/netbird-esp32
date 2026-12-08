@@ -1,9 +1,12 @@
 // libFuzzer target for the stateful inbound filter (nbl_acl.c): a rule set from the input, then a
 // sequence of packets in both directions through nbl_acl_track()/nbl_acl_check() with a moving
-// clock. Besides the sanitizers two invariants are checked: no packet for another address ever
-// passes, and the reply to a packet that was just tracked always passes, even without rules.
+// clock. Besides the sanitizers these invariants are checked: a packet for another address passes
+// only through nbl_acl_check_ex() and only to a routed network outside the NetBird network, and
+// the reply to a packet that was just tracked always passes, even without rules.
 //
-// Input: [n][n x 8 bytes rule][4 bytes start clock] then records [ctl][...] until the end.
+// Input: [mode<<4 | n][n x 8 bytes rule][4 bytes start clock] then records [ctl][...] until the
+//   end. mode: 0 = nbl_acl_check() (no forwarding), 1 = routing 10.0.0.0/8, 2 = exit node 0.0.0.0/0,
+//   3 = 100.64.0.0/10 (overlaps the NetBird network); the rules serve as local and route rules.
 //   ctl bit 0: 0 = outbound (track), 1 = inbound (check); bits 1-3: clock step; bit 4: raw packet
 //   ([len][len bytes]) instead of a structured one ([6 bytes], see build()); ctl 0xff: re-init.
 #include <stdbool.h>
@@ -145,7 +148,15 @@ int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size)
     uint32_t now = (uint32_t)data[pos] << 24 | (uint32_t)data[pos + 1] << 16 |
                    (uint32_t)data[pos + 2] << 8 | data[pos + 3];
     pos += 4;
+    unsigned mode = (data[0] >> 4) & 3;
+    static const uint8_t netsrc[4][5] = {{0}, {10, 0, 0, 0, 8}, {0, 0, 0, 0, 0}, {100, 64, 0, 0, 10}};
+    uint32_t nm = netsrc[mode][4] ? ~0u << (32 - netsrc[mode][4]) : 0;
+    nbl_acl_net_t net = {ip4(netsrc[mode][0], netsrc[mode][1], netsrc[mode][2], netsrc[mode][3]),
+                         ip4((uint8_t)(nm >> 24), (uint8_t)(nm >> 16), (uint8_t)(nm >> 8), (uint8_t)nm)};
+    nbl_acl_policy_t pol = {rules, n, rules, n, &net, mode ? 1 : 0};
+    const uint32_t overlay_mask = ip4(255, 255, 0, 0);
     nbl_acl_init(&st, LOCAL);
+    st.local_mask = overlay_mask;
 
     static const uint32_t steps[8] = {0, 1, 9, 10, 30, 120, 7200, 65536};
     uint8_t b[NBL_ACL_HDR_MAX], r[NBL_ACL_HDR_MAX];
@@ -153,6 +164,7 @@ int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size)
         uint8_t c = data[pos++];
         if (c == 0xff) {
             nbl_acl_init(&st, LOCAL);
+            st.local_mask = overlay_mask;
             continue;
         }
         bool out = !(c & 1);
@@ -181,10 +193,18 @@ int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size)
             if (trackable && !nbl_acl_check(&st, NULL, 0, r, mirror(r, b, len), now)) {
                 abort(); /* the reply to a just tracked packet must pass */
             }
-        } else if (nbl_acl_check(&st, rules, n, b, len, now)) {
+        } else if (mode ? nbl_acl_check_ex(&st, &pol, b, len, now) : nbl_acl_check(&st, rules, n, b, len, now)) {
             uint32_t dst = 0;
-            if (len < 20 || (memcpy(&dst, b + 16, 4), dst != LOCAL)) {
-                abort(); /* passed although not addressed to us */
+            if (len < 20) {
+                abort();
+            }
+            memcpy(&dst, b + 16, 4);
+            if (dst != LOCAL) {
+                const uint8_t *d = (const uint8_t *)&dst;
+                if (!mode || (dst & net.mask) != net.net || (dst & overlay_mask) == (LOCAL & overlay_mask) ||
+                    d[0] == 0 || d[0] == 127 || d[0] >= 224) {
+                    abort(); /* forwarded although not to a routed network */
+                }
             }
         }
     }

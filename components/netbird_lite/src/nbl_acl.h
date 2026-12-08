@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
-// Inbound firewall: rule matching, tracking of connections opened by the device and a fragment
-// verdict cache. No dependencies, so it can be unit-tested on the host. Not thread-safe: the
+// Inbound firewall: rule matching, tracking of connections opened by the device, a fragment
+// verdict cache and the filter for packets forwarded by a routing peer. No dependencies, so it can be unit-tested on the host. Not thread-safe: the
 // caller serialises all calls on one nbl_acl_state_t (netbird-lite: the lwIP TCP/IP thread).
 #pragma once
 #include <stdbool.h>
@@ -24,6 +24,9 @@ extern "C" {
 typedef struct {
     uint32_t src;   /* IPv4, network byte order; mask 0 = any source */
     uint32_t mask;
+    uint32_t dst;   /* IPv4 destination, network byte order; dmask 0 = any destination. Only
+                       route rules (forwarded traffic) set it. */
+    uint32_t dmask;
     uint8_t proto;  /* 0 = any, otherwise IP protocol number (6 TCP, 17 UDP, 1 ICMP) */
     uint16_t p0;    /* destination port range p0..p1, 0/0 = any (TCP/UDP only) */
     uint16_t p1;
@@ -33,8 +36,24 @@ typedef struct {
 
 /** true = the packet may pass: no DROP rule matches and at least one ACCEPT rule matches.
  *  rules == NULL or n == 0 -> nothing passes. */
-bool nbl_acl_match(const nbl_acl_rule_t *rules, size_t n, uint32_t src, uint8_t proto,
+bool nbl_acl_match(const nbl_acl_rule_t *rules, size_t n, uint32_t src, uint32_t dst, uint8_t proto,
                    bool has_port, uint16_t dport);
+
+/** A network this device routes for other peers (routing peer / exit node). */
+typedef struct {
+    uint32_t net;  /* network byte order, host bits zero */
+    uint32_t mask; /* 0 = every address (exit node) */
+} nbl_acl_net_t;
+
+/** What nbl_acl_check_ex() lets in. */
+typedef struct {
+    const nbl_acl_rule_t *rules;       /* rules for packets to our own address */
+    size_t n;
+    const nbl_acl_rule_t *route_rules; /* rules for forwarded packets (dst/dmask set) */
+    size_t rn;
+    const nbl_acl_net_t *nets;         /* networks we route; nn == 0: nothing is forwarded */
+    size_t nn;
+} nbl_acl_policy_t;
 
 /** Packet bytes read by nbl_acl_track()/nbl_acl_check(): IPv4 header with options plus a
  *  minimal TCP header. Pass min(packet length, NBL_ACL_HDR_MAX) bytes. */
@@ -61,6 +80,8 @@ typedef struct {
 
 typedef struct {
     uint32_t local_ip; /* our NetBird address, network byte order; 0 = nothing passes */
+    uint32_t local_mask; /* netmask of the NetBird network: never forwarded into. Set by the
+                            caller after nbl_acl_init(); 0 = unknown */
     nbl_ct_entry_t ct[CONFIG_NBL_CT_ENTRIES];
     nbl_frag_entry_t frag[NBL_ACL_FRAG_ENTRIES];
 } nbl_acl_state_t;
@@ -81,6 +102,18 @@ void nbl_acl_track(nbl_acl_state_t *st, const uint8_t *pkt, size_t len, uint32_t
  *  of a passed first fragment of the same datagram (source, identification, protocol). */
 bool nbl_acl_check(nbl_acl_state_t *st, const nbl_acl_rule_t *rules, size_t n,
                    const uint8_t *pkt, size_t len, uint32_t now);
+
+/** Like nbl_acl_check(), and also decides on packets the device would forward (routing peer).
+ *  A packet for another address passes only if all of these hold: the destination is a unicast
+ *  address outside the NetBird network (local_mask), it lies in one of pol->nets, no matching
+ *  route DROP rule and a matching route ACCEPT rule (source, destination, protocol, port).
+ *  Connection tracking applies to our own address only. */
+bool nbl_acl_check_ex(nbl_acl_state_t *st, const nbl_acl_policy_t *pol, const uint8_t *pkt,
+                      size_t len, uint32_t now);
+
+/** Destination test of nbl_acl_check_ex() alone, for when filtering is turned off: true if dst is
+ *  our address, or a destination nbl_acl_check_ex() may forward to. */
+bool nbl_acl_dst_ok(const nbl_acl_state_t *st, const nbl_acl_policy_t *pol, uint32_t dst);
 
 #ifdef __cplusplus
 }

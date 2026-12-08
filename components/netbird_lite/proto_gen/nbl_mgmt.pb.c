@@ -45,6 +45,12 @@ PB_BIND(management_PortInfo, management_PortInfo, AUTO)
 PB_BIND(management_FirewallRule, management_FirewallRule, AUTO)
 
 
+PB_BIND(management_Route, management_Route, AUTO)
+
+
+PB_BIND(management_RouteFirewallRule, management_RouteFirewallRule, AUTO)
+
+
 PB_BIND(management_NetworkMap, management_NetworkMap, AUTO)
 
 

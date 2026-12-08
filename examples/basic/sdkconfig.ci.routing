@@ -1,0 +1,2 @@
+# CI only: build the example as a NetBird routing peer / exit node (lwIP forwarding and NAPT).
+CONFIG_NBL_ROUTING=y

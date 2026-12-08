@@ -13,6 +13,9 @@
 #include "lwip/netif.h"
 #include "lwip/pbuf.h"
 #include "lwip/tcpip.h"
+#if defined(IP_NAPT) && IP_NAPT
+#include "lwip/lwip_napt.h"
+#endif
 #include "nbl_acl.h"
 #include "nbl_crypto.h"
 #include "wireguard-platform.h"
@@ -74,10 +77,15 @@ static netif_output_fn s_wg_output; /* wireguardif_output(), wrapped by wg_outpu
 static nbl_acl_state_t s_acl;
 static nbl_acl_rule_t *s_rules;
 static size_t s_nrules;
+static nbl_acl_rule_t *s_route_rules; /* routing peer: rules and networks for forwarded packets */
+static size_t s_nroute_rules;
+static nbl_acl_net_t *s_nets;
+static size_t s_nnets;
+static bool s_napt;
 
 /* Shared with other tasks */
 static atomic_bool s_enforce = true;
-static _Atomic uint32_t s_acl_drop, s_acl_pass, s_rx_bad;
+static _Atomic uint32_t s_acl_drop, s_acl_pass, s_fwd_pass, s_rx_bad;
 static _Atomic uint32_t s_rx_max; /* longest accepted relay packet; 0 = no interface yet */
 static atomic_size_t s_rx_queued; /* bytes queued for the TCP/IP thread */
 
@@ -116,16 +124,27 @@ err_t nbl_wg_transport_send(u16_t tag, struct pbuf *q)
 /* netif->input: every decrypted packet passes the inbound filter before ip_input() */
 static err_t wg_input(struct pbuf *p, struct netif *n)
 {
+    uint8_t h[NBL_ACL_HDR_MAX];
+    u16_t len = pbuf_copy_partial(p, h, sizeof(h), 0);
+    nbl_acl_policy_t pol = {s_rules, s_nrules, s_route_rules, s_nroute_rules, s_nets, s_nnets};
+    bool pass;
     if (atomic_load_explicit(&s_enforce, memory_order_relaxed)) {
-        uint8_t h[NBL_ACL_HDR_MAX];
-        u16_t len = pbuf_copy_partial(p, h, sizeof(h), 0);
-        if (!nbl_acl_check(&s_acl, s_rules, s_nrules, h, len, now_s())) {
-            count(&s_acl_drop);
-            pbuf_free(p);
-            return ERR_OK;
-        }
+        pass = nbl_acl_check_ex(&s_acl, &pol, h, len, now_s());
+    } else {
+        /* without filtering still never forward beyond the routed networks: with lwIP forwarding
+         * enabled that would make the device an open router for every peer */
+        uint32_t dst;
+        pass = len >= 20 && (memcpy(&dst, h + 16, 4), nbl_acl_dst_ok(&s_acl, &pol, dst));
+    }
+    if (!pass) {
+        count(&s_acl_drop);
+        pbuf_free(p);
+        return ERR_OK;
     }
     count(&s_acl_pass);
+    if (len >= 20 && memcmp(h + 16, &s_acl.local_ip, 4) != 0) {
+        count(&s_fwd_pass);
+    }
     return ip_input(p, n);
 }
 
@@ -175,6 +194,72 @@ void nbl_acl_enforce(bool on)
     atomic_store(&s_enforce, on);
 }
 
+struct route_set_arg {
+    nbl_acl_net_t *nets;
+    size_t nn;
+    nbl_acl_rule_t *rules;
+    size_t n;
+    bool masquerade;
+    esp_err_t rc;
+};
+
+static void route_set_cb(void *a)
+{
+    struct route_set_arg *x = a;
+    bool napt = x->masquerade && x->nn;
+    if (napt != s_napt) {
+#if defined(IP_NAPT) && IP_NAPT
+        /* NAPT applies to packets that arrive on this netif and leave through another one */
+        if (!s_netif_ready || !ip_napt_enable_netif(&s_netif, napt)) {
+            x->rc = ESP_ERR_INVALID_STATE;
+            return;
+        }
+        s_napt = napt;
+#else
+        x->rc = ESP_ERR_NOT_SUPPORTED;
+        return;
+#endif
+    }
+    /* swap: the caller frees the previous arrays */
+    nbl_acl_net_t *on = s_nets;
+    nbl_acl_rule_t *orl = s_route_rules;
+    s_nets = x->nets;
+    s_nnets = x->nn;
+    s_route_rules = x->rules;
+    s_nroute_rules = x->n;
+    x->nets = on;
+    x->rules = orl;
+    x->rc = ESP_OK;
+}
+
+esp_err_t nbl_route_set(const nbl_acl_net_t *nets, size_t nn, const nbl_acl_rule_t *rules, size_t n,
+                        bool masquerade)
+{
+#if !IP_FORWARD
+    if (nn) {
+        return ESP_ERR_NOT_SUPPORTED;
+    }
+#endif
+    struct route_set_arg a = {NULL, nn, NULL, n, masquerade, ESP_ERR_NO_MEM};
+    if ((nn && !(a.nets = malloc(nn * sizeof(*nets)))) || (n && !(a.rules = malloc(n * sizeof(*rules))))) {
+        free(a.nets);
+        return ESP_ERR_NO_MEM;
+    }
+    if (nn) {
+        memcpy(a.nets, nets, nn * sizeof(*nets));
+    }
+    if (n) {
+        memcpy(a.rules, rules, n * sizeof(*rules));
+    }
+    if (tcpip_callback_wait(route_set_cb, &a) != ERR_OK) {
+        a.rc = ESP_ERR_NO_MEM;
+    }
+    /* on success these are the previous arrays, otherwise the unused copies */
+    free(a.nets);
+    free(a.rules);
+    return a.rc;
+}
+
 /* ---------------- Netif / Peers ---------------- */
 
 struct ip_arg {
@@ -206,6 +291,7 @@ static void ip_cb(void *a)
     if (x->ip != s_acl.local_ip) {
         nbl_acl_init(&s_acl, x->ip); /* tracked connections belong to the old address */
     }
+    s_acl.local_mask = ip4_addr_get_u32(&mask);
     ip_addr_copy_from_ip4(s_netif.ip_addr, ip);
     ip_addr_copy_from_ip4(s_netif.netmask, mask);
     s_netif.mtu = (u16_t)x->mtu;
@@ -407,5 +493,6 @@ void nbl_wg_stats(nbl_wg_stats_t *s)
 {
     s->acl_drop = atomic_load(&s_acl_drop);
     s->acl_pass = atomic_load(&s_acl_pass);
+    s->fwd_pass = atomic_load(&s_fwd_pass);
     s->rx_bad = atomic_load(&s_rx_bad);
 }

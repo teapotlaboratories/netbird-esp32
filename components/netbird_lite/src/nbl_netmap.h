@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Decoding of a decrypted management SyncResponse into what netbird-lite uses: signal and relay
-// configuration, our address, the remote peers and the inbound firewall rules. Pure C on top of
+// configuration, our address, the remote peers, the inbound firewall rules and, for a routing
+// peer, the IPv4 routes it serves and their firewall rules. Pure C on top of
 // nanopb, so it is unit-tested and fuzzed on the host (tests/host/test_rules.c, fuzz_wire.c).
 //
 // Robustness: every string, byte string and repeated field the server controls is read through a
@@ -42,6 +43,13 @@ bool nbl_pb_decode_str(pb_istream_t *s, const pb_field_t *f, void **arg);
 #define NBL_NM_KEY_CAP 45            /* base64 WireGuard key (44) */
 #define NBL_NM_ADDR_CAP 20           /* "a.b.c.d/nn" */
 #define NBL_NM_MAX_SOURCES 4         /* IPv4 source prefixes per firewall rule (the server sends 1) */
+#define NBL_NM_MAX_ROUTES 8          /* IPv4 routes served by this device */
+
+typedef struct {
+    uint32_t net;    /* network byte order, host bits cleared */
+    uint8_t prefix;  /* 0 = default route (exit node) */
+    bool masquerade; /* NAT the forwarded traffic to the device's own address */
+} nbl_nm_route_t;
 
 typedef struct {
     char key[NBL_NM_KEY_CAP];
@@ -54,6 +62,8 @@ typedef struct {
     int max_peers;
     nbl_acl_rule_t *rules;  /* room for max_rules entries */
     int max_rules;
+    nbl_acl_rule_t *route_rules; /* room for max_route_rules entries; NULL: route rules ignored */
+    int max_route_rules;
     const char *own_key;    /* our public key (base64): skipped in the peer list. May be NULL. */
 
     /* Results. NetbirdConfig: */
@@ -83,6 +93,21 @@ typedef struct {
     int fw_malformed;       /* could not be converted exactly: skipped */
     int fw_truncated;       /* entries that did not fit into rules[] */
     bool deny_lost;         /* a DROP rule was unreadable or did not fit: n_rules is 0 */
+
+    /* Routes this device serves (Route.Peer == own_key), IPv4 only: */
+    nbl_nm_route_t routes[NBL_NM_MAX_ROUTES];
+    int n_routes;           /* entries in routes[] */
+    int routes_total;       /* routes in the map, also those served by other peers */
+    int routes_mine;        /* of those, served by this device */
+    int routes_unsupported; /* of routes_mine: IPv6, domain routes or unparsable: not served */
+    int routes_truncated;   /* of routes_mine: over NBL_NM_MAX_ROUTES, not served */
+    /* Route firewall rules (forwarded traffic), with the same fail-closed rules as above: */
+    int n_route_rules;      /* entries in route_rules[] */
+    int rfw_total;
+    int rfw_skipped;        /* not applicable: domain routes, IPv6 destination or sources only */
+    int rfw_malformed;
+    int rfw_truncated;
+    bool route_deny_lost;   /* a route DROP rule was unreadable or did not fit: n_route_rules is 0 */
 
     const char *error;      /* nanopb error message if nbl_netmap_decode() failed */
 } nbl_netmap_t;

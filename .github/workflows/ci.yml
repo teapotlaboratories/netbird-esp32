@@ -35,6 +35,12 @@ jobs:
           - name: ESP32, QEMU Ethernet
             target: esp32
             defaults: sdkconfig.defaults;sdkconfig.defaults.qemu
+          - name: ESP32-C6, routing peer
+            target: esp32c6
+            defaults: sdkconfig.defaults;sdkconfig.ci.routing
+          - name: ESP32, QEMU Ethernet, routing peer
+            target: esp32
+            defaults: sdkconfig.defaults;sdkconfig.defaults.qemu;sdkconfig.ci.routing
           - name: ESP32-C6, nghttp2 fallback
             target: esp32c6
             defaults: sdkconfig.defaults;sdkconfig.ci.nghttp2

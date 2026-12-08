@@ -54,7 +54,9 @@ relay connection drops.
   NetBird relay, like the official client with *Force relay connection*. Relay only sees WireGuard
   ciphertext.
 - Only TLS relays (`rels://`), no QUIC relay. Remote peers must use the same relay server.
-- IPv4 only. No DNS, routes or exit nodes, SSH, Rosenpass, lazy connections, posture checks.
+- IPv4 only. No DNS, SSH, Rosenpass, lazy connections, posture checks. The device does not use
+  routes or exit nodes of other peers; it can *serve* IPv4 routes itself, see
+  [Routing peer and exit node](#routing-peer-and-exit-node).
 - No port ranges in policies. The device reports NetBird version 0.44.0, and management only
   sends port-range rules to clients from 0.48.0 on, so a policy with a port range (other than a
   single port) does not reach the device and that traffic stays blocked.
@@ -166,6 +168,45 @@ Kconfig (`idf.py menuconfig` -> *netbird-lite*):
 
 `nbl_get_status()` returns the state, the NetBird address, the WireGuard public key, the peer
 count and relay/firewall counters; `nbl_forget()` erases the stored identity.
+
+## Routing peer and exit node
+
+With `CONFIG_NBL_ROUTING=y` (off by default) the device can be the routing peer of a NetBird
+network route or an exit node: other peers reach the device's LAN, or the internet, through it.
+
+1. Build with `CONFIG_NBL_ROUTING=y`. This selects `CONFIG_LWIP_IP_FORWARD` and
+   `CONFIG_LWIP_IPV4_NAPT`.
+2. In the NetBird dashboard, create a network route (for example `192.168.1.0/24`) or an exit
+   node (`0.0.0.0/0`) with the ESP32 as its routing peer. Leave *Masquerade* on unless the
+   routed network has a route back to the NetBird network through the device.
+3. Allow the traffic with an access control group policy on the route. A route without access
+   control groups gets the server's default "allow all".
+
+How it works: management sends the routing peer its routes (`NetworkMap.Routes`, where `Peer` is
+its own key) and the matching `routesFirewallRules`. A decrypted packet for an address other than
+the device's own is passed to lwIP for forwarding only if all of these hold:
+
+- its destination lies in one of the routes the device serves;
+- its destination is not in the NetBird network itself, nor a special address;
+- a route firewall rule matches (source, destination, protocol and port, DROP before ACCEPT).
+
+With masquerade, lwIP NAPT (enabled on the NetBird interface) rewrites the source to the device's
+own address on the outgoing interface. Replies are translated back and sent into the tunnel.
+
+Limits:
+
+- IPv4 network routes only. IPv6 routes, domain routes (`isDynamic`) and their rules are
+  skipped and logged.
+- At most 8 served routes and `CONFIG_NBL_MAX_ROUTE_RULES` (default 16) route ACL entries;
+  a route DROP rule that does not fit disables forwarding.
+- Every packet takes the relay path, so throughput is that of the relay (~1.2 Mbit/s and
+  ~50 ms on an ESP32-C6). This is fine for reaching a few LAN devices or light traffic, but
+  not for general browsing.
+- lwIP forwarding is global: the device may also forward between its other interfaces.
+- The NAPT table holds `IP_NAPT_MAX` (512) entries, allocated (about 16 KB: 512 x 32 bytes) when the first
+  masqueraded route arrives.
+- `nbl_status_t` reports `routes`, `route_rules` and `fwd_pass` (forwarded packets). The
+  example's `/status` page shows them.
 
 ## Tuning
 

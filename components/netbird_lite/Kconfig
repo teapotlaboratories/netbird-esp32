@@ -49,6 +49,30 @@ menu "netbird-lite"
             firewall. Each entry costs 16 bytes. When the table is full the least recently
             used entry is replaced.
 
+    config NBL_ROUTING
+        bool "Act as a routing peer (network routes, exit node)"
+        default n
+        select LWIP_IP_FORWARD
+        select LWIP_IPV4_NAPT
+        help
+            Forward traffic from other peers to the IPv4 network routes that the NetBird
+            management server assigns to this device, including 0.0.0.0/0 (exit node).
+            Forwarded packets must match a route access policy (or the default "allow all"
+            the server sends for a route without access control groups). Routes with
+            "masquerade" are NATed to the device's own address (lwIP NAPT); without it the
+            routed network needs a route back to the NetBird network via this device.
+            Only IPv4 network routes are served: no IPv6, no domain routes.
+
+            Enables lwIP IP forwarding and NAPT for the whole stack: the device may then
+            also forward between its other interfaces. Every packet crosses the relay, so
+            throughput is that of the relay path (about 1 Mbit/s on an ESP32-C6).
+
+    config NBL_MAX_ROUTE_RULES
+        int "Maximum number of route firewall rules"
+        depends on NBL_ROUTING
+        default 16
+        range 1 128
+
     config NBL_MTU
         int "MTU of the WireGuard interface"
         default 1280

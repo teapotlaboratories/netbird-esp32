@@ -116,14 +116,38 @@ typedef struct _management_FirewallRule {
     pb_callback_t sourcePrefixes;
 } management_FirewallRule;
 
+/* Routes: netbird-lite only reads the routes it serves itself (Peer == own key), to act as a
+ routing peer (CONFIG_NBL_ROUTING). NetworkType: 1 IPv4, 2 IPv6, 3 domain. */
+typedef struct _management_Route {
+    pb_callback_t Network;
+    int64_t NetworkType;
+    pb_callback_t Peer;
+    bool Masquerade;
+} management_Route;
+
+/* Firewall rule for traffic forwarded by a routing peer (sent to the routing peer only). */
+typedef struct _management_RouteFirewallRule {
+    pb_callback_t sourceRanges;
+    management_RuleAction action;
+    pb_callback_t destination;
+    management_RuleProtocol protocol;
+    bool has_portInfo;
+    management_PortInfo portInfo;
+    bool isDynamic;
+    uint32_t customProtocol;
+} management_RouteFirewallRule;
+
 typedef struct _management_NetworkMap {
     uint64_t Serial;
     bool has_peerConfig;
     management_PeerConfig peerConfig;
     pb_callback_t remotePeers;
     bool remotePeersIsEmpty;
+    pb_callback_t Routes;
     pb_callback_t FirewallRules;
     bool firewallRulesIsEmpty;
+    pb_callback_t routesFirewallRules;
+    bool routesFirewallRulesIsEmpty;
 } management_NetworkMap;
 
 typedef struct _management_SyncResponse {
@@ -175,6 +199,10 @@ extern "C" {
 #define management_FirewallRule_Protocol_ENUMTYPE management_RuleProtocol
 
 
+#define management_RouteFirewallRule_action_ENUMTYPE management_RuleAction
+#define management_RouteFirewallRule_protocol_ENUMTYPE management_RuleProtocol
+
+
 
 
 
@@ -192,7 +220,9 @@ extern "C" {
 #define management_PortRange_init_default        {0, 0}
 #define management_PortInfo_init_default         {0, {0}}
 #define management_FirewallRule_init_default     {{{NULL}, NULL}, _management_RuleDirection_MIN, _management_RuleAction_MIN, _management_RuleProtocol_MIN, {{NULL}, NULL}, false, management_PortInfo_init_default, 0, {{NULL}, NULL}}
-#define management_NetworkMap_init_default       {0, false, management_PeerConfig_init_default, {{NULL}, NULL}, 0, {{NULL}, NULL}, 0}
+#define management_Route_init_default            {{{NULL}, NULL}, 0, {{NULL}, NULL}, 0}
+#define management_RouteFirewallRule_init_default {{{NULL}, NULL}, _management_RuleAction_MIN, {{NULL}, NULL}, _management_RuleProtocol_MIN, false, management_PortInfo_init_default, 0, 0}
+#define management_NetworkMap_init_default       {0, false, management_PeerConfig_init_default, {{NULL}, NULL}, 0, {{NULL}, NULL}, {{NULL}, NULL}, 0, {{NULL}, NULL}, 0}
 #define management_SyncResponse_init_default     {false, management_NetbirdConfig_init_default, false, management_NetworkMap_init_default}
 #define management_LoginResponse_init_default    {false, management_NetbirdConfig_init_default, false, management_PeerConfig_init_default}
 #define management_Empty_init_zero               {0}
@@ -208,7 +238,9 @@ extern "C" {
 #define management_PortRange_init_zero           {0, 0}
 #define management_PortInfo_init_zero            {0, {0}}
 #define management_FirewallRule_init_zero        {{{NULL}, NULL}, _management_RuleDirection_MIN, _management_RuleAction_MIN, _management_RuleProtocol_MIN, {{NULL}, NULL}, false, management_PortInfo_init_zero, 0, {{NULL}, NULL}}
-#define management_NetworkMap_init_zero          {0, false, management_PeerConfig_init_zero, {{NULL}, NULL}, 0, {{NULL}, NULL}, 0}
+#define management_Route_init_zero               {{{NULL}, NULL}, 0, {{NULL}, NULL}, 0}
+#define management_RouteFirewallRule_init_zero   {{{NULL}, NULL}, _management_RuleAction_MIN, {{NULL}, NULL}, _management_RuleProtocol_MIN, false, management_PortInfo_init_zero, 0, 0}
+#define management_NetworkMap_init_zero          {0, false, management_PeerConfig_init_zero, {{NULL}, NULL}, 0, {{NULL}, NULL}, {{NULL}, NULL}, 0, {{NULL}, NULL}, 0}
 #define management_SyncResponse_init_zero        {false, management_NetbirdConfig_init_zero, false, management_NetworkMap_init_zero}
 #define management_LoginResponse_init_zero       {false, management_NetbirdConfig_init_zero, false, management_PeerConfig_init_zero}
 
@@ -251,12 +283,26 @@ extern "C" {
 #define management_FirewallRule_PortInfo_tag     6
 #define management_FirewallRule_customProtocol_tag 8
 #define management_FirewallRule_sourcePrefixes_tag 9
+#define management_Route_Network_tag             2
+#define management_Route_NetworkType_tag         3
+#define management_Route_Peer_tag                4
+#define management_Route_Masquerade_tag          6
+#define management_RouteFirewallRule_sourceRanges_tag 1
+#define management_RouteFirewallRule_action_tag  2
+#define management_RouteFirewallRule_destination_tag 3
+#define management_RouteFirewallRule_protocol_tag 4
+#define management_RouteFirewallRule_portInfo_tag 5
+#define management_RouteFirewallRule_isDynamic_tag 6
+#define management_RouteFirewallRule_customProtocol_tag 8
 #define management_NetworkMap_Serial_tag         1
 #define management_NetworkMap_peerConfig_tag     2
 #define management_NetworkMap_remotePeers_tag    3
 #define management_NetworkMap_remotePeersIsEmpty_tag 4
+#define management_NetworkMap_Routes_tag         5
 #define management_NetworkMap_FirewallRules_tag  8
 #define management_NetworkMap_firewallRulesIsEmpty_tag 9
+#define management_NetworkMap_routesFirewallRules_tag 10
+#define management_NetworkMap_routesFirewallRulesIsEmpty_tag 11
 #define management_SyncResponse_netbirdConfig_tag 1
 #define management_SyncResponse_NetworkMap_tag   5
 #define management_LoginResponse_netbirdConfig_tag 1
@@ -360,18 +406,43 @@ X(a, CALLBACK, REPEATED, BYTES,    sourcePrefixes,    9)
 #define management_FirewallRule_DEFAULT NULL
 #define management_FirewallRule_PortInfo_MSGTYPE management_PortInfo
 
+#define management_Route_FIELDLIST(X, a) \
+X(a, CALLBACK, SINGULAR, STRING,   Network,           2) \
+X(a, STATIC,   SINGULAR, INT64,    NetworkType,       3) \
+X(a, CALLBACK, SINGULAR, STRING,   Peer,              4) \
+X(a, STATIC,   SINGULAR, BOOL,     Masquerade,        6)
+#define management_Route_CALLBACK pb_default_field_callback
+#define management_Route_DEFAULT NULL
+
+#define management_RouteFirewallRule_FIELDLIST(X, a) \
+X(a, CALLBACK, REPEATED, STRING,   sourceRanges,      1) \
+X(a, STATIC,   SINGULAR, UENUM,    action,            2) \
+X(a, CALLBACK, SINGULAR, STRING,   destination,       3) \
+X(a, STATIC,   SINGULAR, UENUM,    protocol,          4) \
+X(a, STATIC,   OPTIONAL, MESSAGE,  portInfo,          5) \
+X(a, STATIC,   SINGULAR, BOOL,     isDynamic,         6) \
+X(a, STATIC,   SINGULAR, UINT32,   customProtocol,    8)
+#define management_RouteFirewallRule_CALLBACK pb_default_field_callback
+#define management_RouteFirewallRule_DEFAULT NULL
+#define management_RouteFirewallRule_portInfo_MSGTYPE management_PortInfo
+
 #define management_NetworkMap_FIELDLIST(X, a) \
 X(a, STATIC,   SINGULAR, UINT64,   Serial,            1) \
 X(a, STATIC,   OPTIONAL, MESSAGE,  peerConfig,        2) \
 X(a, CALLBACK, REPEATED, MESSAGE,  remotePeers,       3) \
 X(a, STATIC,   SINGULAR, BOOL,     remotePeersIsEmpty,   4) \
+X(a, CALLBACK, REPEATED, MESSAGE,  Routes,            5) \
 X(a, CALLBACK, REPEATED, MESSAGE,  FirewallRules,     8) \
-X(a, STATIC,   SINGULAR, BOOL,     firewallRulesIsEmpty,   9)
+X(a, STATIC,   SINGULAR, BOOL,     firewallRulesIsEmpty,   9) \
+X(a, CALLBACK, REPEATED, MESSAGE,  routesFirewallRules,  10) \
+X(a, STATIC,   SINGULAR, BOOL,     routesFirewallRulesIsEmpty,  11)
 #define management_NetworkMap_CALLBACK pb_default_field_callback
 #define management_NetworkMap_DEFAULT NULL
 #define management_NetworkMap_peerConfig_MSGTYPE management_PeerConfig
 #define management_NetworkMap_remotePeers_MSGTYPE management_RemotePeerConfig
+#define management_NetworkMap_Routes_MSGTYPE management_Route
 #define management_NetworkMap_FirewallRules_MSGTYPE management_FirewallRule
+#define management_NetworkMap_routesFirewallRules_MSGTYPE management_RouteFirewallRule
 
 #define management_SyncResponse_FIELDLIST(X, a) \
 X(a, STATIC,   OPTIONAL, MESSAGE,  netbirdConfig,     1) \
@@ -402,6 +473,8 @@ extern const pb_msgdesc_t management_RemotePeerConfig_msg;
 extern const pb_msgdesc_t management_PortRange_msg;
 extern const pb_msgdesc_t management_PortInfo_msg;
 extern const pb_msgdesc_t management_FirewallRule_msg;
+extern const pb_msgdesc_t management_Route_msg;
+extern const pb_msgdesc_t management_RouteFirewallRule_msg;
 extern const pb_msgdesc_t management_NetworkMap_msg;
 extern const pb_msgdesc_t management_SyncResponse_msg;
 extern const pb_msgdesc_t management_LoginResponse_msg;
@@ -420,6 +493,8 @@ extern const pb_msgdesc_t management_LoginResponse_msg;
 #define management_PortRange_fields &management_PortRange_msg
 #define management_PortInfo_fields &management_PortInfo_msg
 #define management_FirewallRule_fields &management_FirewallRule_msg
+#define management_Route_fields &management_Route_msg
+#define management_RouteFirewallRule_fields &management_RouteFirewallRule_msg
 #define management_NetworkMap_fields &management_NetworkMap_msg
 #define management_SyncResponse_fields &management_SyncResponse_msg
 #define management_LoginResponse_fields &management_LoginResponse_msg
@@ -431,6 +506,8 @@ extern const pb_msgdesc_t management_LoginResponse_msg;
 /* management_PeerConfig_size depends on runtime parameters */
 /* management_RemotePeerConfig_size depends on runtime parameters */
 /* management_FirewallRule_size depends on runtime parameters */
+/* management_Route_size depends on runtime parameters */
+/* management_RouteFirewallRule_size depends on runtime parameters */
 /* management_NetworkMap_size depends on runtime parameters */
 /* management_SyncResponse_size depends on runtime parameters */
 /* management_LoginResponse_size depends on runtime parameters */
