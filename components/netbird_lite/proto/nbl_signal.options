@@ -5,3 +5,4 @@
 signalexchange.Body.payload             type:FT_CALLBACK
 signalexchange.Body.netBirdVersion      type:FT_CALLBACK
 signalexchange.Body.relayServerAddress  type:FT_CALLBACK
+signalexchange.Body.sessionId           type:FT_CALLBACK

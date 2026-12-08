@@ -50,9 +50,11 @@ relay connection drops.
 
 ## What it deliberately does not do
 
-- **No direct (peer-to-peer) connections.** No ICE, STUN or TURN: all traffic goes through your
-  NetBird relay, like the official client with *Force relay connection*. Relay only sees WireGuard
-  ciphertext.
+- **Direct connections over UDP only, IPv4, no TURN.** With `CONFIG_NBL_DIRECT` (default on) the
+  device negotiates direct peer-to-peer paths with ICE, like the official client: host and
+  server-reflexive (STUN) candidates on one UDP port, shared with WireGuard. Peers it cannot reach
+  directly (symmetric NAT on both sides, blocked UDP) stay on the NetBird relay, which only sees
+  WireGuard ciphertext.
 - Only TLS relays (`rels://`), no QUIC relay. Remote peers must use the same relay server.
 - IPv4 only. No DNS, SSH, Rosenpass, posture checks. Lazy connections only in the passive role:
   a peer that goes idle (`GO_IDLE`) is reconnected when either side has traffic. The device does not use
@@ -79,7 +81,11 @@ trip from that peer to the relay server is 17 ms.
 The first internal version, on plain ESP-IDF defaults, measured 168 ms and 55 kB/s on the same
 ESP32-C6 with 172 KB of free heap. What changed is listed under [Tuning](#tuning).
 
-Most of the latency is the relay path (twice the round trip to the relay server). Wi-Fi power
+Most of the latency is the relay path (twice the round trip to the relay server). A direct path
+avoids it: an ESP32-S3 on Wi-Fi with the relay ~100 ms away answers a peer on the same LAN in
+2.5-4.6 ms direct (`CONFIG_NBL_DIRECT`) instead of ~230 ms through the relay. When the direct path
+goes quiet for 15 s the device falls back to the relay and tries ICE again later (30 s, doubling
+to 10 min). Wi-Fi power
 save adds up to ~100 ms on the device side; the example turns it off with
 `CONFIG_EXAMPLE_WIFI_PS_NONE`. Throughput is limited by the TCP window over the relay round trip,
 see [Tuning](#tuning).
@@ -156,6 +162,8 @@ Kconfig (`idf.py menuconfig` -> *netbird-lite*):
 |---|---|---|
 | `NBL_H2_LITE` / `NBL_H2_NGHTTP2` | lite | HTTP/2 implementation. nghttp2 needs `idf.py add-dependency "espressif/nghttp^1.65.0"` and costs about 70 KB more flash |
 | `NBL_MAX_PEERS` | 4 | remote peers (1-64), about 1.1 KB of RAM each; above 8 only with PSRAM (ESP32-S3 example: 32) |
+| `NBL_DIRECT` | y | direct peer-to-peer connections (ICE over UDP); off: relay only |
+| `NBL_WG_PORT` | 51820 | UDP port for direct connections (WireGuard and STUN share it) |
 | `NBL_MAX_RULES` | 32 | inbound firewall rules |
 | `NBL_ACL_ENFORCE` | y | enforce the NetBird access policies on inbound traffic |
 | `NBL_CT_ENTRIES` | 16 | connection tracking entries (16 bytes each) |

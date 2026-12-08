@@ -44,6 +44,8 @@ int nbl_h2_send(nbl_stream_t *s, const uint8_t *msg, size_t len, bool last);
  *  short asynchronous calls; without it a call stays open until the server ends it
  *  (long-lived streams such as Sync). Checked in nbl_h2_run(); <= 0 removes the deadline. */
 void nbl_h2_set_deadline(nbl_stream_t *s, int timeout_ms);
+/** Stream slots available for nbl_h2_call() (0 on a dead connection). */
+int nbl_h2_free_streams(nbl_h2_t *h);
 
 /** Drives the connection for up to timeout_ms. 0 = ok, <0 = connection dead. */
 int nbl_h2_run(nbl_h2_t *h, int timeout_ms);

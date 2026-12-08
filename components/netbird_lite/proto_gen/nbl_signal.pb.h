@@ -26,6 +26,8 @@ typedef struct _signalexchange_Body {
     uint32_t wgListenPort;
     pb_callback_t netBirdVersion;
     pb_callback_t relayServerAddress;
+    /* ICE session of the sender (5 random bytes upstream): a new value restarts the remote agent */
+    pb_callback_t sessionId;
 } signalexchange_Body;
 
 
@@ -42,8 +44,8 @@ extern "C" {
 
 
 /* Initializer values for message structs */
-#define signalexchange_Body_init_default         {_signalexchange_Body_Type_MIN, {{NULL}, NULL}, 0, {{NULL}, NULL}, {{NULL}, NULL}}
-#define signalexchange_Body_init_zero            {_signalexchange_Body_Type_MIN, {{NULL}, NULL}, 0, {{NULL}, NULL}, {{NULL}, NULL}}
+#define signalexchange_Body_init_default         {_signalexchange_Body_Type_MIN, {{NULL}, NULL}, 0, {{NULL}, NULL}, {{NULL}, NULL}, {{NULL}, NULL}}
+#define signalexchange_Body_init_zero            {_signalexchange_Body_Type_MIN, {{NULL}, NULL}, 0, {{NULL}, NULL}, {{NULL}, NULL}, {{NULL}, NULL}}
 
 /* Field tags (for use in manual encoding/decoding) */
 #define signalexchange_Body_type_tag             1
@@ -51,6 +53,7 @@ extern "C" {
 #define signalexchange_Body_wgListenPort_tag     3
 #define signalexchange_Body_netBirdVersion_tag   4
 #define signalexchange_Body_relayServerAddress_tag 8
+#define signalexchange_Body_sessionId_tag        10
 
 /* Struct field encoding specification for nanopb */
 #define signalexchange_Body_FIELDLIST(X, a) \
@@ -58,7 +61,8 @@ X(a, STATIC,   SINGULAR, UENUM,    type,              1) \
 X(a, CALLBACK, SINGULAR, STRING,   payload,           2) \
 X(a, STATIC,   SINGULAR, UINT32,   wgListenPort,      3) \
 X(a, CALLBACK, SINGULAR, STRING,   netBirdVersion,    4) \
-X(a, CALLBACK, OPTIONAL, STRING,   relayServerAddress,   8)
+X(a, CALLBACK, OPTIONAL, STRING,   relayServerAddress,   8) \
+X(a, CALLBACK, OPTIONAL, BYTES,    sessionId,        10)
 #define signalexchange_Body_CALLBACK pb_default_field_callback
 #define signalexchange_Body_DEFAULT NULL
 

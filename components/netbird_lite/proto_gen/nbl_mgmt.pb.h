@@ -75,6 +75,7 @@ typedef struct _management_RelayConfig {
 } management_RelayConfig;
 
 typedef struct _management_NetbirdConfig {
+    pb_callback_t stuns;
     bool has_signal;
     management_HostConfig signal;
     bool has_relay;
@@ -214,7 +215,7 @@ extern "C" {
 #define management_SyncRequest_init_default      {false, management_PeerSystemMeta_init_default}
 #define management_HostConfig_init_default       {{{NULL}, NULL}, 0}
 #define management_RelayConfig_init_default      {{{NULL}, NULL}, {{NULL}, NULL}, {{NULL}, NULL}}
-#define management_NetbirdConfig_init_default    {false, management_HostConfig_init_default, false, management_RelayConfig_init_default}
+#define management_NetbirdConfig_init_default    {{{NULL}, NULL}, false, management_HostConfig_init_default, false, management_RelayConfig_init_default}
 #define management_PeerConfig_init_default       {{{NULL}, NULL}, 0}
 #define management_RemotePeerConfig_init_default {{{NULL}, NULL}, {{NULL}, NULL}}
 #define management_PortRange_init_default        {0, 0}
@@ -232,7 +233,7 @@ extern "C" {
 #define management_SyncRequest_init_zero         {false, management_PeerSystemMeta_init_zero}
 #define management_HostConfig_init_zero          {{{NULL}, NULL}, 0}
 #define management_RelayConfig_init_zero         {{{NULL}, NULL}, {{NULL}, NULL}, {{NULL}, NULL}}
-#define management_NetbirdConfig_init_zero       {false, management_HostConfig_init_zero, false, management_RelayConfig_init_zero}
+#define management_NetbirdConfig_init_zero       {{{NULL}, NULL}, false, management_HostConfig_init_zero, false, management_RelayConfig_init_zero}
 #define management_PeerConfig_init_zero          {{{NULL}, NULL}, 0}
 #define management_RemotePeerConfig_init_zero    {{{NULL}, NULL}, {{NULL}, NULL}}
 #define management_PortRange_init_zero           {0, 0}
@@ -265,6 +266,7 @@ extern "C" {
 #define management_RelayConfig_urls_tag          1
 #define management_RelayConfig_tokenPayload_tag  2
 #define management_RelayConfig_tokenSignature_tag 3
+#define management_NetbirdConfig_stuns_tag       1
 #define management_NetbirdConfig_signal_tag      3
 #define management_NetbirdConfig_relay_tag       4
 #define management_PeerConfig_address_tag        1
@@ -361,10 +363,12 @@ X(a, CALLBACK, SINGULAR, STRING,   tokenSignature,    3)
 #define management_RelayConfig_DEFAULT NULL
 
 #define management_NetbirdConfig_FIELDLIST(X, a) \
+X(a, CALLBACK, REPEATED, MESSAGE,  stuns,             1) \
 X(a, STATIC,   OPTIONAL, MESSAGE,  signal,            3) \
 X(a, STATIC,   OPTIONAL, MESSAGE,  relay,             4)
-#define management_NetbirdConfig_CALLBACK NULL
+#define management_NetbirdConfig_CALLBACK pb_default_field_callback
 #define management_NetbirdConfig_DEFAULT NULL
+#define management_NetbirdConfig_stuns_MSGTYPE management_HostConfig
 #define management_NetbirdConfig_signal_MSGTYPE management_HostConfig
 #define management_NetbirdConfig_relay_MSGTYPE management_RelayConfig
 

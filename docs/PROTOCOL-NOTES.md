@@ -46,12 +46,46 @@ clock, so the control task waits for SNTP before it connects.
 - `body` is a NaCl box between the two peers containing
   `Body{type, payload, wgListenPort, netBirdVersion, relayServerAddress=8}`.
 - Without ICE, `payload` is `":"` (empty `ufrag:pwd` credentials). The Go client
-  recognises this and uses the relay only.
+  recognises this and uses the relay only. With `CONFIG_NBL_DIRECT` it is `"ufrag:pwd"`, see
+  [ICE](#ice-direct-connections) below.
 - `relayServerAddress` must be the **instance URL from the relay's auth response**.
   Without it the remote peer never opens a relay path. Remote peers must be connected to
   the same relay instance; netbird-lite keeps a single relay connection.
 - Offers can arrive before our relay connection is up. Answer them later, as soon as the
   relay is connected.
+
+### ICE (direct connections)
+
+Compatible with NetBird's fork of pion/ice (`github.com/netbirdio/ice/v4`), as used by v0.8x.
+
+- OFFER/ANSWER `payload` = `"ufrag:pwd"`, plus `Body.sessionId` (field 10, a few random bytes).
+  A **new session ID** makes the remote peer recreate its ICE agent; a repeated offer with the same
+  ID and credentials is ignored by it. The device starts a new session (new credentials and
+  session ID, then an OFFER) only to retry after a failure.
+- Candidates are separate `Body{type=CANDIDATE (2), payload}` messages, payload as pion's
+  `Marshal()`: `<foundation> 1 udp <priority> <ip> <port> typ host|srflx|prflx|relay
+  [raddr <ip> rport <port>]`, with or without a `candidate:` prefix.
+- **Candidates that arrive before the remote agent exists are dropped** ("ICE Agent is not
+  initialized yet"): the peer creates its agent asynchronously after our offer or answer. The
+  device sends its candidates 0.3 s after the offer/answer and once more 3 s later.
+- Every candidate is one unary `Send` (one HTTP/2 stream). A burst for many peers at start-up can
+  use up the stream slots; offers and answers then fail. The device keeps slots free for them
+  and retries.
+- Roles: the peer whose public key (Base64 text) compares greater is **controlling**.
+- Connectivity checks are STUN Binding requests on the WireGuard UDP port: `USERNAME =
+  remoteUfrag:localUfrag`, `MESSAGE-INTEGRITY` keyed with the remote password, `PRIORITY`,
+  `ICE-CONTROLLING`/`ICE-CONTROLLED`, `FINGERPRINT`. Responses carry `XOR-MAPPED-ADDRESS` and are
+  keyed with the responder's own password.
+- **pion appends `CANDIDATE-PAIR-ID` (0x8100) after `FINGERPRINT`**, outside both checks. A strict
+  RFC 5389 parser rejects every request from NetBird; ignore attributes after `FINGERPRINT`.
+- pion checks every 200 ms and keeps the selected pair alive with Binding requests every 4 s.
+  The controlled side selects a pair on `USE-CANDIDATE` only if its own check of that pair has
+  succeeded; the controlling side nominates the best valid pair.
+- On success the Go client points the WireGuard endpoint at the remote candidate and pauses its
+  relay proxy. It also sends a 2-byte `"nb"` hole-punch datagram to port 51820, which can be
+  ignored.
+- STUN servers come from `NetbirdConfig.stuns` (field 1, `HostConfig{uri, protocol}`), for
+  example `stun:host:3478`. TURN entries (field 2) are not used.
 
 ### 4. Relay (`rels://host:443` -> `wss://host:443/relay`, binary WebSocket messages)
 

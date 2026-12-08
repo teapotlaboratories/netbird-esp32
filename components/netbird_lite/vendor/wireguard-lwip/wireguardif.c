@@ -45,8 +45,9 @@
 #include "wireguard.h"
 #include "crypto.h"
 
-/* NBL: provided by netbird-lite (nbl_wg.c) */
-extern err_t nbl_wg_transport_send(u16_t peer_slot, struct pbuf *q);
+/* NBL: provided by netbird-lite (nbl_wg.c). The endpoint 127.0.0.1:<tag> means the NetBird relay
+ * (tag = netbird-lite peer tag), any other address a direct UDP path from the shared port. */
+extern err_t nbl_wg_transport_send(const ip_addr_t *ip, u16_t port, struct pbuf *q);
 
 #include <stdio.h> // TODO: Remove
 
@@ -85,16 +86,16 @@ static err_t wireguardif_peer_output(struct netif *netif, struct pbuf *q, struct
 	struct wireguard_device *device = (struct wireguard_device *)netif->state;
 	// Send to last know port, not the connect port
 	// NBL: pluggable transport. Without a UDP socket (listen_port == 0) the packet goes to
-	// nbl_wg_transport_send(); "port" then carries the netbird-lite peer tag (NetBird relay).
+	// nbl_wg_transport_send(), which picks the relay or the direct path by address.
 	if (!device->udp_pcb) {
-		return nbl_wg_transport_send(peer->port, q);
+		return nbl_wg_transport_send(&peer->ip, peer->port, q);
 	}
 	return udp_sendto(device->udp_pcb, q, &peer->ip, peer->port);
 }
 
 static err_t wireguardif_device_output(struct wireguard_device *device, struct pbuf *q, const ip_addr_t *ipaddr, u16_t port) {
 	if (!device->udp_pcb) {
-		return nbl_wg_transport_send(port, q);
+		return nbl_wg_transport_send(ipaddr, port, q);
 	}
 	return udp_sendto(device->udp_pcb, q, ipaddr, port);
 }
@@ -717,6 +718,18 @@ err_t wireguardif_remove_peer(struct netif *netif, u8_t peer_index) {
 		crypto_zero(peer, sizeof(struct wireguard_peer));
 		peer->valid = false;
 		result = ERR_OK;
+	}
+	return result;
+}
+
+// NBL: sets the endpoint in use now, keeping the configured one (connect_ip/connect_port): when
+// the peer stops answering, wireguardif_tmr() reverts to that one (the NetBird relay).
+err_t wireguardif_set_current_endpoint(struct netif *netif, u8_t peer_index, const ip_addr_t *ip, u16_t port) {
+	struct wireguard_peer *peer;
+	err_t result = wireguardif_lookup_peer(netif, peer_index, &peer);
+	if (result == ERR_OK) {
+		peer->ip = *ip;
+		peer->port = port;
 	}
 	return result;
 }

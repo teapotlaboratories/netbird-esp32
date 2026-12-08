@@ -77,6 +77,8 @@ typedef struct {
     int relay_urls;         /* relay URLs in the message */
     int relay_urls_too_long;
     bool config_too_long;   /* the signal URI or a relay token part did not fit and was ignored */
+    bool has_config;        /* a NetbirdConfig was present (STUN servers below are its whole list) */
+    char stun_uri[NBL_NM_URI_CAP]; /* first UDP "stun:" URI, "" if none */
 
     /* NetworkMap: */
     bool has_map;

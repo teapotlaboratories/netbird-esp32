@@ -118,6 +118,8 @@ err_t wireguardif_remove_peer(struct netif *netif, u8_t peer_index);
 
 // Update the "connect" IP of the given peer
 err_t wireguardif_update_endpoint(struct netif *netif, u8_t peer_index, const ip_addr_t *ip, u16_t port);
+// NBL: endpoint in use now; the configured one stays for the fallback (see wireguardif.c)
+err_t wireguardif_set_current_endpoint(struct netif *netif, u8_t peer_index, const ip_addr_t *ip, u16_t port);
 
 // Try and connect to the given peer
 err_t wireguardif_connect(struct netif *netif, u8_t peer_index);

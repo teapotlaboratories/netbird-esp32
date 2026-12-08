@@ -19,4 +19,6 @@ message Body {
   uint32 wgListenPort = 3;
   string netBirdVersion = 4;
   optional string relayServerAddress = 8;
+  // ICE session of the sender (5 random bytes upstream): a new value restarts the remote agent
+  optional bytes sessionId = 10;
 }

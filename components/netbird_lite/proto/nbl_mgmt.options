@@ -20,6 +20,7 @@ management.PeerSystemMeta.OSVersion       max_size:24
 management.LoginRequest.setupKey       max_size:64
 
 management.HostConfig.uri              type:FT_CALLBACK
+management.NetbirdConfig.stuns         type:FT_CALLBACK
 
 management.RelayConfig.urls            type:FT_CALLBACK
 management.RelayConfig.tokenPayload    type:FT_CALLBACK

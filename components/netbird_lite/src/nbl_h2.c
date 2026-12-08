@@ -23,7 +23,7 @@
 
 static const char *TAG = "nbl_h2";
 
-#define MAX_STREAMS 8
+#define MAX_STREAMS 12 /* signal: the receive stream + sends to many peers (offers, candidates) */
 #define MAX_GRPC_MSG (48 * 1024)
 #define PING_EVERY_US (20LL * 1000000) /* keep >= 15 s, see nbl_h2_lite.c */
 #define DEAD_AFTER_US (70LL * 1000000)
@@ -338,6 +338,15 @@ bool nbl_h2_alive(const nbl_h2_t *h)
 }
 
 #define NV(n, v) {(uint8_t *)(n), (uint8_t *)(v), sizeof(n) - 1, sizeof(v) - 1, NGHTTP2_NV_FLAG_NONE}
+
+int nbl_h2_free_streams(nbl_h2_t *h)
+{
+    int n = 0;
+    for (int i = 0; h && !h->dead && i < MAX_STREAMS; i++) {
+        n += !h->streams[i].used;
+    }
+    return n;
+}
 
 nbl_stream_t *nbl_h2_call(nbl_h2_t *h, const char *path, const char *xn, const char *xv,
                           const nbl_stream_cb_t *cb, void *ctx)

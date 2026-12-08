@@ -64,7 +64,8 @@ RELAY_SRCS=("$SRC/nbl_ws.c" "$SRC/nbl_relaymsg.c")
 # nanopb-based network map decoding (generated code + vendored nanopb runtime)
 PB=(-DPB_FIELD_32BIT=0 -I"$NL/proto_gen" -I"$NL/vendor/nanopb")
 NANOPB=("$NL/vendor/nanopb/pb_decode.c" "$NL/vendor/nanopb/pb_common.c")
-TARGETS=(fuzz_all fuzz_h2p fuzz_relay fuzz_acl fuzz_wire)
+STUN_SRCS=("$SRC/nbl_stun.c" "$SRC/nbl_ice.c")
+TARGETS=(fuzz_all fuzz_h2p fuzz_relay fuzz_acl fuzz_wire fuzz_stun)
 
 # UBSan reports with a stack trace; -fno-sanitize-recover above already makes them fatal.
 export UBSAN_OPTIONS="halt_on_error=1:print_stacktrace=1${UBSAN_OPTIONS:+:$UBSAN_OPTIONS}"
@@ -131,6 +132,7 @@ corpus_dir() {
     fuzz_relay) echo "$OUT/corpus_relay" ;;
     fuzz_acl) echo "$OUT/corpus_acl" ;;
     fuzz_wire) echo "$OUT/corpus_wire" ;;
+    fuzz_stun) echo "$OUT/corpus_stun" ;;
   esac
 }
 
@@ -146,6 +148,10 @@ echo "== unit tests =="
 "$CC" "${CFLAGS[@]}" -Werror "${SAN[@]}" "${PB[@]}" test_rules.c "$SRC/nbl_netmap.c" "$SRC/nbl_acl.c" \
   "$NL/proto_gen/nbl_mgmt.pb.c" "${NANOPB[@]}" -o "$OUT/test_rules"
 "$OUT/test_rules"
+"$CC" "${CFLAGS[@]}" -Werror "${SAN[@]}" test_stun.c "${STUN_SRCS[@]}" -o "$OUT/test_stun"
+"$OUT/test_stun"
+"$CC" "${CFLAGS[@]}" -Werror "${SAN[@]}" test_ice.c "${STUN_SRCS[@]}" -o "$OUT/test_ice"
+"$OUT/test_ice"
 
 if ! command -v "$CLANG" >/dev/null 2>&1; then
   echo "error: '$CLANG' not found. The fuzz targets and the regression replay need clang" \
@@ -160,6 +166,7 @@ echo "== building fuzz targets =="
 "$CLANG" "${CFLAGS[@]}" "${FUZZ_SAN[@]}" fuzz/fuzz_acl.c "$SRC/nbl_acl.c" -o "$OUT/fuzz_acl"
 "$CLANG" "${CFLAGS[@]}" "${FUZZ_SAN[@]}" "${PB[@]}" fuzz/fuzz_wire.c "$SRC/nbl_netmap.c" \
   "$NL/proto_gen/nbl_mgmt.pb.c" "$NL/proto_gen/nbl_signal.pb.c" "${NANOPB[@]}" -o "$OUT/fuzz_wire"
+"$CLANG" "${CFLAGS[@]}" "${FUZZ_SAN[@]}" fuzz/fuzz_stun.c "${STUN_SRCS[@]}" -o "$OUT/fuzz_stun"
 
 shopt -s nullglob
 REGRESS=(regress/*.bin)
@@ -209,7 +216,10 @@ put(h2, "headers", frame(1, 4, 1, bytes([0x88])))
 put(h2, "data", frame(0, 1, 1, b"hello"))
 put(h2, "ping", frame(6, 0, 0, b"12345678"))
 PY
-  mkdir -p "$(corpus_dir fuzz_relay)" "$(corpus_dir fuzz_acl)" "$(corpus_dir fuzz_wire)"
+  mkdir -p "$(corpus_dir fuzz_relay)" "$(corpus_dir fuzz_acl)" "$(corpus_dir fuzz_wire)" "$(corpus_dir fuzz_stun)"
+  # fuzz_stun: the RFC 5769 sample request as a datagram, a host candidate, a clock step
+  python3 -c 'import sys; m=bytes.fromhex("000100582112a442b7e7a701bc34d686fa87dfae802200105354554e207465737420636c69656e74002400046e0001ff80290008932ff9b151263b36000600096576746a3a68367659202020000800149aeaa70cbfd8cb56781ef2b5b2d3f249c1b571a280280004e57a3bcf"); c=b"1 1 udp 2130706431 192.168.7.10 51820 typ host"; open(sys.argv[1],"wb").write(bytes([0,len(m)])+m+bytes([1,len(c)])+c+bytes([3,20]))' \
+    "$(corpus_dir fuzz_stun)/seed_stun"
   cp -n "$(corpus_dir fuzz_all)"/seed_* "$(corpus_dir fuzz_relay)"/ 2>/dev/null || true
   # fuzz_acl: an outbound TCP SYN followed by the inbound SYN-ACK
   python3 -c 'import sys; open(sys.argv[1], "wb").write(bytes([0,0,0,3,232]) + bytes([0x00,0x11,1,6,2,0,0, 0x01,0x11,1,6,0x12,0,0]))' \

@@ -116,6 +116,27 @@ static bool cb_relay_url(pb_istream_t *s, const pb_field_t *f, void **arg)
     return true;
 }
 
+/* NetbirdConfig.stuns: keep the first plain STUN server over UDP ("stun:host:port"); TURN and
+ * STUN over TLS are not used */
+static bool cb_stun(pb_istream_t *s, const pb_field_t *f, void **arg)
+{
+    (void)f;
+    nbl_netmap_t *nm = *arg;
+    char uri[NBL_NM_URI_CAP];
+    nbl_pb_str_t a = {uri, sizeof(uri), false, false};
+    uri[0] = 0;
+    management_HostConfig h = management_HostConfig_init_zero;
+    h.uri.funcs.decode = nbl_pb_decode_str;
+    h.uri.arg = &a;
+    if (!pb_decode(s, management_HostConfig_fields, &h)) {
+        return pb_read(s, NULL, s->bytes_left); /* an unreadable entry costs only itself */
+    }
+    if (!a.bad && !nm->stun_uri[0] && h.protocol == 0 && !strncmp(uri, "stun:", 5)) {
+        memcpy(nm->stun_uri, uri, sizeof(uri));
+    }
+    return true;
+}
+
 typedef struct {
     char key[NBL_NM_KEY_CAP];
     nbl_pb_str_t key_arg;
@@ -641,6 +662,8 @@ int nbl_netmap_decode(const uint8_t *buf, size_t len, nbl_netmap_t *nm)
     management_SyncResponse r = management_SyncResponse_init_zero;
     r.netbirdConfig.signal.uri.funcs.decode = nbl_pb_decode_str;
     r.netbirdConfig.signal.uri.arg = &uri;
+    r.netbirdConfig.stuns.funcs.decode = cb_stun;
+    r.netbirdConfig.stuns.arg = nm;
     r.netbirdConfig.relay.urls.funcs.decode = cb_relay_url;
     r.netbirdConfig.relay.urls.arg = nm;
     r.netbirdConfig.relay.tokenPayload.funcs.decode = nbl_pb_decode_str;
@@ -665,6 +688,7 @@ int nbl_netmap_decode(const uint8_t *buf, size_t len, nbl_netmap_t *nm)
     }
     if (r.has_netbirdConfig) {
         const management_NetbirdConfig *nc = &r.netbirdConfig;
+        nm->has_config = true;
         if (nc->has_signal && uri.seen) {
             nm->config_too_long |= uri.bad;
             nm->has_signal = nm->signal_uri[0] != 0;

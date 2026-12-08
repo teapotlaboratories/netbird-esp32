@@ -13,16 +13,29 @@
 #include "lwip/netif.h"
 #include "lwip/pbuf.h"
 #include "lwip/tcpip.h"
+#include "lwip/timeouts.h"
+#include "lwip/udp.h"
 #if defined(IP_NAPT) && IP_NAPT
 #include "lwip/lwip_napt.h"
 #endif
 #include "nbl_acl.h"
 #include "nbl_crypto.h"
+#include "nbl_ice.h"
+#include "sdkconfig.h"
 #include "wireguard-platform.h"
 #include "wireguard.h"
 #include "wireguardif.h"
 
 static const char *TAG = "nbl_wg";
+
+#if defined(CONFIG_NBL_DIRECT) && CONFIG_NBL_DIRECT
+#define DIRECT 1
+#define WG_PORT CONFIG_NBL_WG_PORT
+#else
+#define DIRECT 0
+#define WG_PORT 0
+#endif
+#define ICE_TICK_MS 50
 
 void wireguardif_network_rx(void *arg, struct udp_pcb *pcb, struct pbuf *p, const ip_addr_t *addr, u16_t port);
 
@@ -104,8 +117,18 @@ static uint32_t now_s(void)
     return (uint32_t)(esp_timer_get_time() / 1000000);
 }
 
-err_t nbl_wg_transport_send(u16_t tag, struct pbuf *q)
+static struct udp_pcb *s_pcb; /* shared port: direct WireGuard and ICE (lwIP context) */
+
+static bool is_relay_ep(const ip_addr_t *ip)
 {
+    return ip4_addr_get_u32(ip_2_ip4(ip)) == PP_HTONL(0x7f000001u);
+}
+
+err_t nbl_wg_transport_send(const ip_addr_t *ip, u16_t tag, struct pbuf *q)
+{
+    if (!is_relay_ep(ip)) { /* direct path */
+        return s_pcb ? udp_sendto(s_pcb, q, ip, tag) : ERR_RTE;
+    }
     if (!s_tx || tag == 0) {
         return ERR_RTE;
     }
@@ -277,6 +300,122 @@ esp_err_t nbl_route_set(const nbl_acl_net_t *nets, size_t nn, const nbl_acl_rule
 
 /* ---------------- Netif / Peers ---------------- */
 
+/* ---------------- Direct path: shared UDP port and ICE (lwIP context) ---------------- */
+
+static int64_t now_ms(void)
+{
+    return esp_timer_get_time() / 1000;
+}
+
+static void ice_send(void *ctx, uint32_t ip, uint16_t port, const uint8_t *buf, size_t len)
+{
+    (void)ctx;
+    if (!s_pcb) {
+        return;
+    }
+    struct pbuf *p = pbuf_alloc(PBUF_TRANSPORT, (u16_t)len, PBUF_RAM);
+    if (!p) {
+        return;
+    }
+    memcpy(p->payload, buf, len);
+    ip_addr_t to;
+    ip_addr_set_ip4_u32_val(to, ip);
+    udp_sendto(s_pcb, p, &to, port);
+    pbuf_free(p);
+}
+
+static void ice_path(void *ctx, int slot, uint32_t ip, uint16_t port)
+{
+    (void)ctx;
+    if (!s_netif_ready || slot < 0 || slot >= WIREGUARD_MAX_PEERS) {
+        return;
+    }
+    ip_addr_t to;
+    if (ip) {
+        ip_addr_set_ip4_u32_val(to, ip);
+        wireguardif_set_current_endpoint(&s_netif, (u8_t)slot, &to, port);
+    } else {
+        /* back to the configured endpoint: the relay (127.0.0.1:<tag>) */
+        struct wireguard_device *dev = s_netif.state;
+        struct wireguard_peer *wp = peer_lookup_by_peer_index(dev, (u8_t)slot);
+        if (wp) {
+            wireguardif_set_current_endpoint(&s_netif, (u8_t)slot, &wp->connect_ip, wp->connect_port);
+        }
+    }
+}
+
+static void ice_rand(void *ctx, void *buf, size_t len)
+{
+    (void)ctx;
+    esp_fill_random(buf, len);
+}
+
+static void udp_rx(void *arg, struct udp_pcb *pcb, struct pbuf *p, const ip_addr_t *addr, u16_t port)
+{
+    (void)arg;
+    if (!IP_IS_V4(addr) || is_relay_ep(addr)) { /* 127.0.0.1 is the relay's marker, never a peer */
+        pbuf_free(p);
+        return;
+    }
+    uint32_t ip = ip4_addr_get_u32(ip_2_ip4(addr));
+    uint8_t head[4];
+    u16_t hl = pbuf_copy_partial(p, head, sizeof(head), 0);
+    if (hl == 4 && (head[0] & 0xC0) == 0 && head[0] != 0 && head[0] <= 4 && !head[1] && !head[2] && !head[3]) {
+        /* WireGuard message type 1..4 */
+        if (p->next) { /* wireguardif_network_rx() reads only the first pbuf */
+            struct pbuf *c = pbuf_clone(PBUF_RAW, PBUF_RAM, p);
+            pbuf_free(p);
+            if (!c) {
+                return;
+            }
+            p = c;
+        }
+        nbl_ice_seen(ip, port, now_ms());
+        wireguardif_network_rx(s_netif.state, pcb, p, addr, port); /* frees p */
+        return;
+    }
+    uint8_t buf[NBL_STUN_MAX];
+    if (p->tot_len <= sizeof(buf)) {
+        u16_t n = pbuf_copy_partial(p, buf, p->tot_len, 0);
+        if (nbl_stun_is(buf, n)) {
+            nbl_ice_input(buf, n, ip, port, now_ms());
+        }
+    }
+    pbuf_free(p);
+}
+
+static void ice_tmr(void *arg)
+{
+    (void)arg;
+    nbl_ice_tick(now_ms());
+    sys_timeout(ICE_TICK_MS, ice_tmr, NULL);
+}
+
+static void direct_init(void)
+{
+    if (!DIRECT || s_pcb) {
+        return;
+    }
+    nbl_ice_io_t io = {ice_send, ice_path, ice_rand, NULL};
+    if (nbl_ice_init(CONFIG_NBL_MAX_PEERS, &io) != 0) {
+        ESP_LOGE(TAG, "No memory for the ICE agents, direct connections off");
+        return;
+    }
+    struct udp_pcb *pcb = udp_new_ip_type(IPADDR_TYPE_V4);
+    if (!pcb || udp_bind(pcb, IP4_ADDR_ANY, WG_PORT) != ERR_OK) {
+        ESP_LOGE(TAG, "UDP port %d unavailable, direct connections off", WG_PORT);
+        if (pcb) {
+            udp_remove(pcb);
+        }
+        nbl_ice_deinit();
+        return;
+    }
+    udp_recv(pcb, udp_rx, NULL);
+    s_pcb = pcb;
+    sys_timeout(ICE_TICK_MS, ice_tmr, NULL);
+    ESP_LOGI(TAG, "Direct connections on UDP port %d", WG_PORT);
+}
+
 struct ip_arg {
     uint32_t ip;
     uint8_t prefix;
@@ -302,6 +441,7 @@ static void ip_cb(void *a)
         s_wg_output = s_netif.output;
         s_netif.output = wg_output;
         s_netif_ready = true;
+        direct_init();
     }
     if (x->ip != s_acl.local_ip) {
         nbl_acl_init(&s_acl, x->ip); /* tracked connections belong to the old address */
@@ -528,4 +668,159 @@ void nbl_wg_stats(nbl_wg_stats_t *s)
     s->acl_pass = atomic_load(&s_acl_pass);
     s->fwd_pass = atomic_load(&s_fwd_pass);
     s->rx_bad = atomic_load(&s_rx_bad);
+}
+
+/* ---------------- ICE API (any task) ---------------- */
+
+struct ice_arg {
+    int op;
+    int idx, slot;
+    bool controlling;
+    const char *lu, *lp, *ru, *rp;
+    nbl_cand_t cand;
+    nbl_ice_state_t st;
+    uint32_t ip;
+    uint16_t port;
+    int64_t age;
+    int rc;
+};
+
+static uint32_t local_ip(void)
+{
+    /* the address of the uplink: the default netif, never the WireGuard interface */
+    struct netif *n = netif_default;
+    if (n && n != &s_netif && netif_is_up(n) && netif_is_link_up(n)) {
+        return ip4_addr_get_u32(netif_ip4_addr(n));
+    }
+    NETIF_FOREACH(n)
+    {
+        if (n != &s_netif && netif_is_up(n) && netif_is_link_up(n) && !ip4_addr_isany_val(*netif_ip4_addr(n)) &&
+            !ip4_addr_isloopback(netif_ip4_addr(n))) {
+            return ip4_addr_get_u32(netif_ip4_addr(n));
+        }
+    }
+    return 0;
+}
+
+static void ice_cb(void *v)
+{
+    struct ice_arg *a = v;
+    int64_t now = now_ms();
+    a->rc = -1;
+    if (!s_pcb) {
+        return;
+    }
+    switch (a->op) {
+    case 0:
+        a->rc = nbl_ice_start(a->idx, a->slot, a->controlling, a->lu, a->lp, a->ru, a->rp, now);
+        break;
+    case 1:
+        nbl_ice_add_cand(a->idx, &a->cand, now);
+        a->rc = 0;
+        break;
+    case 2:
+        nbl_ice_stop(a->idx);
+        a->rc = 0;
+        break;
+    case 3:
+        nbl_ice_set_slot(a->idx, a->slot);
+        a->rc = 0;
+        break;
+    case 4:
+        nbl_ice_get(a->idx, &a->st);
+        a->rc = 0;
+        break;
+    case 5:
+        nbl_ice_stun_query(a->ip, a->port, now);
+        a->rc = 0;
+        break;
+    case 6:
+        a->rc = nbl_ice_srflx(&a->ip, &a->port, now, &a->age) ? 0 : -1;
+        break;
+    case 7:
+        a->ip = local_ip();
+        a->port = WG_PORT;
+        a->rc = a->ip ? 0 : -1;
+        break;
+    default:
+        break;
+    }
+}
+
+static int ice_call(struct ice_arg *a)
+{
+    if (!DIRECT || tcpip_callback_wait(ice_cb, a) != ERR_OK) {
+        return -1;
+    }
+    return a->rc;
+}
+
+bool nbl_wg_direct_enabled(void)
+{
+    return DIRECT && s_pcb != NULL; /* set once in the TCP/IP thread, never cleared */
+}
+
+int nbl_wg_ice_start(int idx, int slot, bool controlling, const char *lufrag, const char *lpwd, const char *rufrag,
+                     const char *rpwd)
+{
+    struct ice_arg a = {.op = 0, .idx = idx, .slot = slot, .controlling = controlling,
+                        .lu = lufrag, .lp = lpwd, .ru = rufrag, .rp = rpwd};
+    return ice_call(&a);
+}
+
+void nbl_wg_ice_cand(int idx, const nbl_cand_t *c)
+{
+    struct ice_arg a = {.op = 1, .idx = idx, .cand = *c};
+    ice_call(&a);
+}
+
+void nbl_wg_ice_stop(int idx)
+{
+    struct ice_arg a = {.op = 2, .idx = idx};
+    ice_call(&a);
+}
+
+void nbl_wg_ice_set_slot(int idx, int slot)
+{
+    struct ice_arg a = {.op = 3, .idx = idx, .slot = slot};
+    ice_call(&a);
+}
+
+void nbl_wg_ice_get(int idx, nbl_ice_state_t *st)
+{
+    struct ice_arg a = {.op = 4, .idx = idx};
+    if (ice_call(&a) == 0) {
+        *st = a.st;
+    } else {
+        memset(st, 0, sizeof(*st));
+    }
+}
+
+void nbl_wg_stun_query(uint32_t ip, uint16_t port)
+{
+    struct ice_arg a = {.op = 5, .ip = ip, .port = port};
+    ice_call(&a);
+}
+
+bool nbl_wg_srflx(uint32_t *ip, uint16_t *port, int64_t *age_ms)
+{
+    struct ice_arg a = {.op = 6};
+    if (ice_call(&a) != 0) {
+        return false;
+    }
+    *ip = a.ip;
+    *port = a.port;
+    *age_ms = a.age;
+    return true;
+}
+
+bool nbl_wg_local_addr(uint32_t *ip, uint16_t *port)
+{
+    struct ice_arg a = {.op = 7};
+    if (ice_call(&a) != 0) {
+        return false;
+    }
+    *ip = a.ip;
+    *port = a.port;
+    return true;
 }

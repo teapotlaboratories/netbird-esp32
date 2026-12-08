@@ -77,6 +77,23 @@ menu "netbird-lite"
         default 16
         range 1 128
 
+    config NBL_DIRECT
+        bool "Direct peer-to-peer connections (ICE)"
+        default y
+        help
+            Connect directly to peers over UDP when a path exists (same network, public address,
+            or NAT hole punching with the STUN server that management announces), like the
+            official client. The relay stays the fallback. Uses one UDP port (NBL_WG_PORT) for
+            WireGuard and ICE connectivity checks. Off: every packet goes through the relay.
+
+    config NBL_WG_PORT
+        int "UDP port for direct connections"
+        depends on NBL_DIRECT
+        default 51820
+        range 1 65535
+        help
+            Local UDP port for direct WireGuard traffic and ICE checks, announced to peers.
+
     config NBL_MTU
         int "MTU of the WireGuard interface"
         default 1280

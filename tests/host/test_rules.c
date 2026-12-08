@@ -453,10 +453,15 @@ static void test_config(void)
     char longv[400];
     memset(longv, 'x', sizeof(longv) - 1);
     longv[sizeof(longv) - 1] = 0;
-    /* NetbirdConfig: stuns=1 (unknown here), signal=3 {uri=1 protocol=2}, relay=4 {urls=1 tokenPayload=2
-     * tokenSignature=3}, flow=5 (unknown) */
-    nc.n = sig.n = relay.n = 0;
-    w_str(&nc, 1, longv); /* skipped */
+    /* NetbirdConfig: stuns=1 {uri=1 protocol=2}, signal=3 {uri=1 protocol=2}, relay=4 {urls=1
+     * tokenPayload=2 tokenSignature=3}, flow=5 (unknown) */
+    static buf_t st1, st2;
+    nc.n = sig.n = relay.n = st1.n = st2.n = 0;
+    w_str(&nc, 1, longv); /* not a HostConfig: skipped without losing the message */
+    w_str(&st1, 1, "turns:turn.example.com:443"); /* TURN: not used */
+    w_msg(&nc, 1, &st1);
+    w_str(&st2, 1, "stun:stun.example.com:3478");
+    w_msg(&nc, 1, &st2);
     w_str(&sig, 1, "https://signal.example.com:443");
     w_int(&sig, 2, 3);
     w_msg(&nc, 3, &sig);
@@ -483,6 +488,7 @@ static void test_config(void)
     CHECK(g_nm.relay_urls == 4 && g_nm.relay_urls_too_long == 1);
     CHECK(!strcmp(g_nm.relay_payload, "1760000000") && g_nm.relay_sig[0] && !g_nm.config_too_long);
     CHECK(g_nm.has_map && g_nm.n_peers == 1 && g_nm.n_rules == 1);
+    CHECK(g_nm.has_config && !strcmp(g_nm.stun_uri, "stun:stun.example.com:3478"));
 
     /* over-long signal URI, token and address: ignored, the network map is still usable */
     nc.n = sig.n = relay.n = 0;

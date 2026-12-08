@@ -24,7 +24,7 @@
 
 static const char *TAG = "nbl_h2l";
 
-#define MAX_STREAMS 8
+#define MAX_STREAMS 12 /* signal: the receive stream + sends to many peers (offers, candidates) */
 #define MAX_GRPC_MSG (48 * 1024)
 /* Keep the PING interval >= 15 s: NetBird management enforces a keepalive MinTime of 15 s
  * and answers more frequent pings with GOAWAY (too_many_pings). */
@@ -237,6 +237,15 @@ void nbl_h2_free(nbl_h2_t *h)
 bool nbl_h2_alive(const nbl_h2_t *h)
 {
     return h && !h->dead;
+}
+
+int nbl_h2_free_streams(nbl_h2_t *h)
+{
+    int n = 0;
+    for (int i = 0; h && !h->dead && i < MAX_STREAMS; i++) {
+        n += !h->streams[i].used;
+    }
+    return n;
 }
 
 nbl_stream_t *nbl_h2_call(nbl_h2_t *h, const char *path, const char *xn, const char *xv,

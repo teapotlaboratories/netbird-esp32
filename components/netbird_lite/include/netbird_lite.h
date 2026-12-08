@@ -72,6 +72,7 @@ typedef struct {
     bool signal_up, relay_up;
     int peers;             /* remote peers in the network map (at most CONFIG_NBL_MAX_PEERS) */
     int peers_up;          /* of those, peers with a valid WireGuard keypair */
+    int peers_direct;      /* of those, peers on a direct path (CONFIG_NBL_DIRECT), not the relay */
     int acl_rules;         /* inbound firewall entries in effect */
     uint32_t relay_rx, relay_tx, relay_dropped, relay_reconnects; /* relay packet/connection counters */
     uint32_t acl_pass, acl_drop; /* inbound packets passed/dropped by the firewall */

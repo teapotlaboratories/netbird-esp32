@@ -37,6 +37,22 @@ bool nbl_wg_take_wanted(int slot);
  *  longer than MTU + 48 bytes, or beyond 16 KB queued, are dropped and counted as rx_bad. */
 void nbl_wg_rx(int tag, const uint8_t *pkt, size_t len);
 
+/* ---- Direct connections (CONFIG_NBL_DIRECT): ICE agents in the TCP/IP thread ---- */
+#include "nbl_ice.h"
+
+/* true if the shared UDP port is open (after nbl_wg_set_ip) */
+bool nbl_wg_direct_enabled(void);
+int nbl_wg_ice_start(int idx, int slot, bool controlling, const char *lufrag, const char *lpwd, const char *rufrag,
+                     const char *rpwd);
+void nbl_wg_ice_cand(int idx, const nbl_cand_t *c);
+void nbl_wg_ice_stop(int idx);
+void nbl_wg_ice_set_slot(int idx, int slot);
+void nbl_wg_ice_get(int idx, nbl_ice_state_t *st);
+void nbl_wg_stun_query(uint32_t ip, uint16_t port);
+bool nbl_wg_srflx(uint32_t *ip, uint16_t *port, int64_t *age_ms);
+/* address of the uplink interface and the shared port (our host candidate) */
+bool nbl_wg_local_addr(uint32_t *ip, uint16_t *port);
+
 #include "nbl_acl.h"
 
 /** Replaces the rule set atomically (the rules are copied). Replies to connections opened by this

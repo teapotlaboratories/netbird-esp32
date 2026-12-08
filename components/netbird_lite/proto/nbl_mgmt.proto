@@ -49,6 +49,7 @@ message RelayConfig {
 }
 
 message NetbirdConfig {
+  repeated HostConfig stuns = 1;
   HostConfig signal = 3;
   RelayConfig relay = 4;
 }

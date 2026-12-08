@@ -54,7 +54,7 @@ PB_BIND(management_RouteFirewallRule, management_RouteFirewallRule, AUTO)
 PB_BIND(management_NetworkMap, management_NetworkMap, AUTO)
 
 
-PB_BIND(management_SyncResponse, management_SyncResponse, AUTO)
+PB_BIND(management_SyncResponse, management_SyncResponse, 2)
 
 
 PB_BIND(management_LoginResponse, management_LoginResponse, AUTO)
