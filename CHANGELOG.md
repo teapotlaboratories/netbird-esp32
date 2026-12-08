@@ -4,6 +4,23 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the project uses
 [Semantic Versioning](https://semver.org/).
 
+## [Unreleased]
+
+### Added
+
+- Routing peer and exit node (`CONFIG_NBL_ROUTING`): serves IPv4 network routes assigned to the
+  device, filtered by the route access policies, with lwIP NAPT for masquerading routes.
+- Passive lazy connections: `GO_IDLE` from a peer drops the session and stops offers; an offer
+  from the peer or traffic for it reconnects.
+- ESP32-S3 example defaults: PSRAM, Wi-Fi/lwIP buffers in PSRAM, 32 peers.
+
+### Changed
+
+- Reported version `0.85.0+netbird-lite.0.3.0` (was 0.44.0): port-range rules are delivered,
+  and the account's DNS forwarder port is no longer held back.
+- `CONFIG_NBL_MAX_PEERS` allows up to 64 peers (was 8).
+- Unanswered offers back off from 15 s to 120 s.
+
 ## [0.3.0] - 2026-10-14
 
 ### Changed

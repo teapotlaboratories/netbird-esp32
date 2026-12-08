@@ -37,33 +37,37 @@ static const char *TAG = "nbl";
  * RemotePeerConfig.agentVersion) and Body.netBirdVersion in signal messages (only logged there).
  * The netbird-lite release travels as SemVer build metadata, which every upstream parser ignores
  * when comparing (hashicorp/go-version, x/mod/semver; version.MeetsMinVersion and
- * lazyconn.normalizeVersion cut at the first '-' and still parse "0.44.0+netbird"). A pre-release
+ * lazyconn.normalizeVersion cut at the first '-' and still parse "0.85.0+netbird"). A pre-release
  * suffix such as "0.1.0-nbl" would fail every ">= x" constraint of hashicorp/go-version.
- * Version gates of NetBird v0.80.0 that read it:
+ * Version gates of NetBird v0.85.0 that read it (newer features such as the IPv6 overlay, the
+ * component network map, ML-KEM and source prefixes are opt-in PeerCapability flags instead,
+ * which netbird-lite does not send):
  *
- *   gate (upstream source)                                       needs          with 0.44.0+...
+ *   gate (upstream source)                                       needs          with 0.85.0+...
  *   skip the deprecated SyncResponse.remotePeers duplicate       >= 0.29.3      skipped (smaller sync)
  *     (management/internals/shared/grpc/conversion.go)
- *   remote peers use lazy connections towards us                >= 0.45.0      no: permanent connection
- *     (client/internal/lazyconn/support.go via conn_mgr.go;                     (we implement neither
- *     normalizeVersion strips v/a and everything after '-')                     lazy conns nor GO_IDLE)
- *   port ranges in firewall rules                                >= 0.48.0      no: the server sends
- *     (shared/management/types/firewall_helpers.go, legacynmap)                 single ports only and
- *                                                                               DROPS ranges (start !=
- *                                                                               end) for this peer
- *   DNS forwarder port 22054 for the whole account               all >= 0.59.0  account stays on 5353
- *     (network_map/controller/controller.go, x/mod/semver)                      (compatibility path)
- *   native SSH companion rule 22022 (firewall_helpers.go)        >= 0.60.0      no (no SSH server)
- *   remote jobs (management/server/peer.go)                      >= 0.64.0      rejected (not supported)
- *   posture check "NetBird version" (admin-configured)           >= minimum     passes up to 0.44.0
+ *   remote peers may use lazy connections towards us             >= 0.45.0      yes, if the account
+ *     (client/internal/lazyconn/support.go via conn_mgr.go;                     enables them: GO_IDLE
+ *     experimental account setting, off by default)                            is handled (peer_go_idle)
+ *   port ranges in firewall rules                                >= 0.48.0      yes (nbl_netmap parses
+ *     (shared/management/types/firewall_helpers.go)                             PortInfo.range)
+ *   DNS forwarder port 22054 for the whole account               all >= 0.59.0  no longer held back by
+ *     (network_map/controller/controller.go, x/mod/semver)                      this device (no DNS here)
+ *   native SSH companion rule 22022 (firewall_helpers.go)        >= 0.60.0      only for peers with the
+ *                                                                               SSH server flag: none
+ *   remote jobs (management/server/peer.go)                      >= 0.64.0      offered by the dashboard,
+ *                                                                               fail (no job stream)
+ *   posture check "NetBird version" (admin-configured)           >= minimum     passes up to 0.85.0
  *
  * "development", "dev-" and "ci-" versions pass every gate, so they must not be used. Re-check
- * this table when upstream adds gates (grep NewConstraint, MeetsMinVersion, semver.Compare). */
+ * this table when upstream adds gates (grep NewConstraint, MeetsMinVersion, semver.Compare,
+ * lazyconn.IsSupported). */
 #define NBL_LITE_VERSION NETBIRD_LITE_VERSION
-#define NBL_VERSION "0.44.0+netbird-lite." NBL_LITE_VERSION
+#define NBL_VERSION "0.85.0+netbird-lite." NBL_LITE_VERSION
 
 #define MAX_PEERS CONFIG_NBL_MAX_PEERS
 #define OFFER_EVERY_US (15LL * 1000000)
+#define OFFER_MAX_SHIFT 3 /* unanswered offers back off 15, 30, 60, then every 120 s */
 #define PATH_MGMT "/management.ManagementService/"
 #define PATH_SIGNAL "/signalexchange.SignalExchange/ConnectStream" /* receive only: the server never reads from it */
 #define PATH_SIGNAL_SEND "/signalexchange.SignalExchange/Send"   /* sending = one unary call per message */
@@ -97,7 +101,11 @@ typedef struct {
     bool up;
     int64_t last_offer_us;
     int offers;
+    bool idle;           /* the peer sent GO_IDLE (lazy connection): no session, no offers until
+                            it offers again or we have traffic for it */
 } peer_t;
+
+static void peer_go_idle(peer_t *p);
 
 /* Signal connection, driven by sig_service() from the session loop. Callbacks only record
  * events; nothing blocks while the management connection has to answer keepalive pings. */
@@ -537,9 +545,16 @@ static void sig_on_msg(void *ctx, const uint8_t *msg, size_t len)
         }
         memcpy(p->remote_relay, relay, sizeof(p->remote_relay));
         p->remote_known = true;
+        if (p->idle) {
+            ESP_LOGI(TAG, "Peer %.8s is active again", key);
+            p->idle = false;
+        }
         if (b.type == signalexchange_Body_Type_OFFER) {
             p->need_answer = true; /* sent from the session loop, with our relay address */
         }
+        break;
+    case signalexchange_Body_Type_GO_IDLE:
+        peer_go_idle(p);
         break;
     default:
         break;
@@ -851,6 +866,28 @@ static void peer_readd(peer_t *p, uint32_t ip4)
     }
 }
 
+/* GO_IDLE: the remote peer closed its side of a lazy connection. Like the official client, drop
+ * our session too: a live session would keep sending keepalives and wake the peer up. The peer
+ * comes back with an offer of its own; traffic from us for it triggers an offer (tick()). */
+static void peer_go_idle(peer_t *p)
+{
+    if (p->idle) {
+        return;
+    }
+    ESP_LOGI(TAG, "Peer %.8s went idle", p->key);
+    nbl_wg_remove_peer(p->wg_slot); /* if this fails, nbl_wg_add_peer() replaces the old entry */
+    p->up = false;
+    p->wg_requested = false;
+    p->remote_known = false;
+    p->need_answer = false;
+    p->idle = true;
+    p->wg_slot = nbl_wg_add_peer(p->key, p->ip4, 32, (int)(p - C.peers) + 1);
+    if (p->wg_slot < 0) {
+        ESP_LOGE(TAG, "Failed to re-add WireGuard peer %.8s", p->key);
+        memset(p, 0, sizeof(*p));
+    }
+}
+
 static void apply_peerconfig(const char *address, int32_t mtu_cfg)
 {
     uint32_t ip;
@@ -1155,7 +1192,18 @@ static void tick(void)
         if (p->up) {
             continue;
         }
-        if (relay && C.sig_state == SIG_UP && (p->offers == 0 || now - p->last_offer_us > OFFER_EVERY_US)) {
+        if (nbl_wg_take_wanted(p->wg_slot) && p->idle) {
+            ESP_LOGI(TAG, "Traffic for idle peer %.8s, reconnecting", p->key);
+            p->idle = false;
+            p->offers = 0;
+        }
+        if (p->idle) {
+            continue;
+        }
+        /* An offline peer offers to us itself when it comes online (that resets offers), so
+         * backing off only saves signal traffic for peers that stay away. */
+        int shift = p->offers > 1 ? (p->offers - 1 < OFFER_MAX_SHIFT ? p->offers - 1 : OFFER_MAX_SHIFT) : 0;
+        if (relay && C.sig_state == SIG_UP && (p->offers == 0 || now - p->last_offer_us > (OFFER_EVERY_US << shift))) {
             ESP_LOGI(TAG, "OFFER to %.8s", p->key);
             sig_send_body(p, signalexchange_Body_Type_OFFER);
             p->last_offer_us = now;

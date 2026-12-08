@@ -87,6 +87,11 @@ static bool s_napt;
 static atomic_bool s_enforce = true;
 static _Atomic uint32_t s_acl_drop, s_acl_pass, s_fwd_pass, s_rx_bad;
 static _Atomic uint32_t s_rx_max; /* longest accepted relay packet; 0 = no interface yet */
+/* Allowed IP of each WireGuard slot (lwIP context only) and the slots whose output was dropped
+ * without a session (read by the control task): wireguard-lwip keeps its lookup private. */
+static uint32_t s_slot_ip[WIREGUARD_MAX_PEERS], s_slot_mask[WIREGUARD_MAX_PEERS];
+static _Atomic uint64_t s_wanted;
+_Static_assert(WIREGUARD_MAX_PEERS <= 64, "s_wanted holds one bit per WireGuard slot");
 static atomic_size_t s_rx_queued; /* bytes queued for the TCP/IP thread */
 
 static void count(_Atomic uint32_t *c)
@@ -154,7 +159,17 @@ static err_t wg_output(struct netif *n, struct pbuf *p, const ip4_addr_t *ipaddr
     uint8_t h[NBL_ACL_HDR_MAX];
     u16_t len = pbuf_copy_partial(p, h, sizeof(h), 0);
     nbl_acl_track(&s_acl, h, len, now_s());
-    return s_wg_output(n, p, ipaddr);
+    err_t err = s_wg_output(n, p, ipaddr);
+    if (err == ERR_CONN) { /* no session with that peer: tell the control task */
+        uint32_t a = ip4_addr_get_u32(ipaddr);
+        for (int i = 0; i < WIREGUARD_MAX_PEERS; i++) {
+            if (s_slot_mask[i] && (a & s_slot_mask[i]) == s_slot_ip[i]) {
+                atomic_fetch_or(&s_wanted, 1ULL << i);
+                break;
+            }
+        }
+    }
+    return err;
 }
 
 struct acl_set_arg {
@@ -374,6 +389,11 @@ static void add_peer_cb(void *a)
     u8_t idx;
     if (wireguardif_add_peer(&s_netif, &p, &idx) == ERR_OK && idx != WIREGUARDIF_INVALID_INDEX) {
         x->slot = idx;
+        if (idx < WIREGUARD_MAX_PEERS) {
+            s_slot_mask[idx] = m ? m : 0xffffffffu; /* a 0/0 peer is not used here */
+            s_slot_ip[idx] = x->ip & s_slot_mask[idx];
+            atomic_fetch_and(&s_wanted, ~(1ULL << idx));
+        }
     }
 }
 
@@ -398,6 +418,10 @@ static void rm_peer_cb(void *a)
 {
     struct slot_arg *x = a;
     x->err = s_netif_ready ? wireguardif_remove_peer(&s_netif, (u8_t)x->slot) : ERR_IF;
+    if (x->err == ERR_OK) {
+        s_slot_mask[x->slot] = s_slot_ip[x->slot] = 0;
+        atomic_fetch_and(&s_wanted, ~(1ULL << x->slot));
+    }
 }
 
 static void connect_cb(void *a)
@@ -438,6 +462,15 @@ esp_err_t nbl_wg_connect(int slot)
 bool nbl_wg_peer_up(int slot)
 {
     return slot_call(up_cb, slot) == ESP_OK;
+}
+
+bool nbl_wg_take_wanted(int slot)
+{
+    if (slot < 0 || slot >= WIREGUARD_MAX_PEERS) {
+        return false;
+    }
+    uint64_t bit = 1ULL << slot;
+    return (atomic_fetch_and(&s_wanted, ~bit) & bit) != 0;
 }
 
 /* ---------------- Relay RX hand-over ---------------- */

@@ -78,16 +78,18 @@ relay instead of through sockets.
 
 The management server and the official clients switch features on the peer's reported
 NetBird version (hashicorp/go-version). netbird-lite reports
-**`0.44.0+netbird-lite.<version>`**: build metadata keeps the string honest and is ignored
-in comparisons.
+**`0.85.0+netbird-lite.<version>`**: build metadata keeps the string honest and is ignored
+in comparisons. Newer features (IPv6 overlay, component network map, ML-KEM, source prefixes)
+are opt-in `PeerCapability` flags rather than version gates; netbird-lite sends none.
 
-| Gate (NetBird v0.80.0) | Needs | Effect for netbird-lite |
+| Gate (NetBird v0.85.0) | Needs | Effect for netbird-lite |
 |---|---|---|
 | No duplicate deprecated `remotePeers` list | >= 0.29.3 | not sent (saves memory) |
-| Remote peers use lazy connections to us | >= 0.45.0 | off: remote peers keep a permanent connection; netbird-lite implements neither lazy connections nor `GO_IDLE` |
-| Port ranges in firewall rules | >= 0.48.0 | off: rules with a real port range are **not delivered**, so that traffic stays blocked |
-| Native SSH rules | >= 0.60.0 | off |
-| Remote jobs | >= 0.64.0 | off |
+| Remote peers may use lazy connections to us | >= 0.45.0 | only if the account enables them (experimental, off by default). On `GO_IDLE` netbird-lite drops the session and stops offering; an offer from the peer, or traffic for it, reconnects |
+| Port ranges in firewall rules | >= 0.48.0 | delivered and enforced |
+| DNS forwarder port 22054 | **all** peers >= 0.59.0 | an older version on any peer keeps the whole account on 5353; this device no longer does |
+| Native SSH companion rule (22022) | >= 0.60.0 | only for peers with the SSH server flag: never added |
+| Remote jobs | >= 0.64.0 | the dashboard offers them; they fail (no job stream) |
 
 A pre-release suffix such as `0.1.0-nbl` fails **every** `>=` constraint in go-version,
 whatever the numbers. Strings starting with `development`, `dev-` or `ci-` pass every gate.

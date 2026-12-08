@@ -30,6 +30,9 @@ esp_err_t nbl_wg_remove_peer(int slot);
 /** Starts handshakes with the peer. ESP_OK = requested; otherwise retry later. */
 esp_err_t nbl_wg_connect(int slot);
 bool nbl_wg_peer_up(int slot);
+/** true once after a packet for this slot's peer was dropped for lack of a session (the flag is
+ *  cleared by the call). Lets the caller reconnect a peer that went idle. Thread-safe. */
+bool nbl_wg_take_wanted(int slot);
 /** Thread-safe and non-blocking: copies the packet and queues it for the TCP/IP thread. Packets
  *  longer than MTU + 48 bytes, or beyond 16 KB queued, are dropped and counted as rx_bad. */
 void nbl_wg_rx(int tag, const uint8_t *pkt, size_t len);

@@ -54,12 +54,10 @@ relay connection drops.
   NetBird relay, like the official client with *Force relay connection*. Relay only sees WireGuard
   ciphertext.
 - Only TLS relays (`rels://`), no QUIC relay. Remote peers must use the same relay server.
-- IPv4 only. No DNS, SSH, Rosenpass, lazy connections, posture checks. The device does not use
+- IPv4 only. No DNS, SSH, Rosenpass, posture checks. Lazy connections only in the passive role:
+  a peer that goes idle (`GO_IDLE`) is reconnected when either side has traffic. The device does not use
   routes or exit nodes of other peers; it can *serve* IPv4 routes itself, see
   [Routing peer and exit node](#routing-peer-and-exit-node).
-- No port ranges in policies. The device reports NetBird version 0.44.0, and management only
-  sends port-range rules to clients from 0.48.0 on, so a policy with a port range (other than a
-  single port) does not reach the device and that traffic stays blocked.
 - Setup-key login only (no SSO / device flow).
 - Inbound filtering only; outbound traffic is not filtered.
 - At most `CONFIG_NBL_MAX_PEERS` remote peers (default 4); further peers in the network map are
@@ -157,7 +155,7 @@ Kconfig (`idf.py menuconfig` -> *netbird-lite*):
 | Option | Default | Meaning |
 |---|---|---|
 | `NBL_H2_LITE` / `NBL_H2_NGHTTP2` | lite | HTTP/2 implementation. nghttp2 needs `idf.py add-dependency "espressif/nghttp^1.65.0"` and costs about 70 KB more flash |
-| `NBL_MAX_PEERS` | 4 | remote peers (1-8), about 1.1 KB of RAM each |
+| `NBL_MAX_PEERS` | 4 | remote peers (1-64), about 1.1 KB of RAM each; above 8 only with PSRAM (ESP32-S3 example: 32) |
 | `NBL_MAX_RULES` | 32 | inbound firewall rules |
 | `NBL_ACL_ENFORCE` | y | enforce the NetBird access policies on inbound traffic |
 | `NBL_CT_ENTRIES` | 16 | connection tracking entries (16 bytes each) |

@@ -20,11 +20,15 @@ menu "netbird-lite"
     config NBL_MAX_PEERS
         int "Maximum number of remote peers"
         default 4
-        range 1 8
+        range 1 64
         help
-            Each peer costs about 1.1 KB of RAM (WireGuard state and peer table entry,
-            including the precomputed NaCl box key). Additional peers in the network map
-            are ignored and reported in the log.
+            Each peer costs about 1.1 KB of RAM: about 0.35 KB in the static peer table
+            (internal RAM) and about 0.75 KB of WireGuard state, allocated as one block
+            when the interface comes up (in PSRAM when that block is larger than
+            CONFIG_SPIRAM_MALLOC_ALWAYSINTERNAL and PSRAM is enabled). Without PSRAM stay
+            at 8 or below. Additional peers in the network map are ignored and reported in
+            the log; the first ones the server lists are kept. A routing peer needs one
+            entry per client that uses its routes.
 
     config NBL_MAX_RULES
         int "Maximum number of inbound firewall rules"

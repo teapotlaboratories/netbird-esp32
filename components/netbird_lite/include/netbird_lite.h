@@ -16,11 +16,11 @@
 // Relay: one relay connection, to the first rels:// URL that management announces. Remote peers
 // must be connected to the same relay instance; there is no second relay connection.
 //
-// Version: the device reports NetBird version 0.44.0 with the netbird-lite release as build
-// metadata ("0.44.0+netbird-lite.0.3.0"). Official peers therefore keep a permanent connection
-// (no lazy connections, which need >= 0.45.0), and the management server sends firewall rules
-// without port ranges (>= 0.48.0): a policy port range other than a single port does not reach
-// the device, and its traffic stays blocked. See NBL_VERSION in src/nbl_ctrl.c.
+// Version: the device reports NetBird version 0.85.0 with the netbird-lite release as build
+// metadata ("0.85.0+netbird-lite.0.3.0"), so it receives port-range rules and no longer holds the
+// account's DNS forwarder port back. Peers may use lazy connections towards it (if the account
+// enables them): GO_IDLE drops the session, an offer from the peer or traffic for it reconnects.
+// See NBL_VERSION in src/nbl_ctrl.c for every version gate.
 //
 // Inbound firewall: inbound ACCEPT and DROP rules are enforced; a rule that cannot be converted
 // exactly is skipped, never widened. If a DROP rule cannot be applied, no inbound traffic is

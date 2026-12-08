@@ -284,8 +284,8 @@ static void reject_rule(const rule_out_t *o, bool drop)
 
 /* Port selection as the official client reads it (client/internal/acl/manager.go): PortInfo
  * unless it is empty (no selection, port 0 or the range 0-0, which the server sends for "all
- * ports"), then the legacy Port string ("" = any port). Ranges need a NetBird version >= 0.48.0,
- * so the server converts them for netbird-lite (single ports only, see NBL_VERSION). */
+ * ports"), then the legacy Port string ("" = any port). The server sends ranges to peers that
+ * report a NetBird version >= 0.48.0 (see NBL_VERSION). */
 static bool rule_ports(bool has_pi, const management_PortInfo *pi, const nbl_pb_str_t *port_arg,
                        uint16_t *p0, uint16_t *p1)
 {
