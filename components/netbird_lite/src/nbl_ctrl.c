@@ -549,6 +549,11 @@ static void sig_on_msg(void *ctx, const uint8_t *msg, size_t len)
             ESP_LOGI(TAG, "Peer %.8s is active again", key);
             p->idle = false;
         }
+        /* The exchange is under way: an offer of ours now would make the peer renegotiate while
+         * it sets up the relay path (after GO_IDLE that cost seconds). Offer again only if the
+         * session does not come up within OFFER_EVERY_US. */
+        p->last_offer_us = esp_timer_get_time();
+        p->offers = 1;
         if (b.type == signalexchange_Body_Type_OFFER) {
             p->need_answer = true; /* sent from the session loop, with our relay address */
         }
