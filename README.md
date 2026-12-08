@@ -231,6 +231,10 @@ The settings, all in the example's `sdkconfig.defaults`:
   `CONFIG_MBEDTLS_SSL_KEEP_PEER_CERTIFICATE=n`: 60 KB more free heap. No throughput cost on the
   ESP32-C6; under QEMU emulation it halves throughput, so leave it off for QEMU benchmarks.
 - `CONFIG_LWIP_TCPIP_TASK_STACK_SIZE=4096`: WireGuard runs in the lwIP thread; measured peak 1.4 KB.
+- ESP32-S3 (`examples/basic/sdkconfig.defaults.esp32s3`, applied automatically for that target):
+  PSRAM on (octal; switch to `CONFIG_SPIRAM_MODE_QUAD` for quad-PSRAM modules) with
+  `CONFIG_SPIRAM_TRY_ALLOCATE_WIFI_LWIP=y`, so Wi-Fi and lwIP buffers leave internal RAM to TLS,
+  WireGuard and, on a routing peer, NAPT. Boards without PSRAM still boot.
 - `CONFIG_EXAMPLE_WIFI_PS_NONE=y` (example option): Wi-Fi modem sleep delays every received
   packet by up to a beacon interval. Turn it off for battery-powered devices.
 

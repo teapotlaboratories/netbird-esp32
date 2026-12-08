@@ -12,6 +12,7 @@ __pycache__/
 sdkconfig*
 !sdkconfig.defaults
 !sdkconfig.defaults.qemu
+!sdkconfig.defaults.esp32s3
 !sdkconfig.ci.*
 
 # local credentials and device state - never commit

@@ -1,0 +1,12 @@
+# ESP32-S3: read by ESP-IDF in addition to sdkconfig.defaults when the target is esp32s3.
+#
+# PSRAM: Wi-Fi and lwIP buffers may live in PSRAM, which leaves internal RAM for TLS, WireGuard
+# and, on a routing peer, the NAPT table and forwarded traffic. Octal PSRAM as on the common
+# N8R8 / N16R8 modules; for quad PSRAM (N8R2, N4R2) use CONFIG_SPIRAM_MODE_QUAD instead. A board
+# without PSRAM (or with the other mode) still boots: the PSRAM is then just not used.
+CONFIG_SPIRAM=y
+CONFIG_SPIRAM_MODE_OCT=y
+CONFIG_SPIRAM_SPEED_80M=y
+CONFIG_SPIRAM_IGNORE_NOTFOUND=y
+CONFIG_SPIRAM_USE_MALLOC=y
+CONFIG_SPIRAM_TRY_ALLOCATE_WIFI_LWIP=y
