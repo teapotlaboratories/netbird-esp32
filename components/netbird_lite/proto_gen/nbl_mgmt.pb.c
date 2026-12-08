@@ -51,6 +51,15 @@ PB_BIND(management_Route, management_Route, AUTO)
 PB_BIND(management_RouteFirewallRule, management_RouteFirewallRule, AUTO)
 
 
+PB_BIND(management_SimpleRecord, management_SimpleRecord, AUTO)
+
+
+PB_BIND(management_CustomZone, management_CustomZone, AUTO)
+
+
+PB_BIND(management_DNSConfig, management_DNSConfig, AUTO)
+
+
 PB_BIND(management_NetworkMap, management_NetworkMap, AUTO)
 
 

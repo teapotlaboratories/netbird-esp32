@@ -21,6 +21,7 @@
 #include "freertos/task.h"
 #include "netbird_lite.h"
 #include "nbl_crypto.h"
+#include "nbl_dns_esp.h"
 #include "nbl_h2.h"
 #include "nbl_netmap.h"
 #include "nbl_relay.h"
@@ -1505,6 +1506,12 @@ static void apply_sync(const uint8_t *pt, size_t len)
     nbl_nm_peer_t *peers = calloc(MAX_PEERS, sizeof(*peers));
     nbl_acl_rule_t *rules = calloc(CONFIG_NBL_MAX_RULES, sizeof(*rules));
     nbl_acl_rule_t *route_rules = MAX_ROUTE_RULES ? calloc(MAX_ROUTE_RULES, sizeof(*route_rules)) : NULL;
+#if CONFIG_NBL_DNS
+    uint8_t *dns = malloc(CONFIG_NBL_DNS_TABLE_SIZE);
+    if (!dns) {
+        ESP_LOGW(TAG, "Out of memory for DNS records: NetBird names not updated");
+    }
+#endif
     if (!nm || !peers || !rules || (MAX_ROUTE_RULES && !route_rules)) {
         set_err("%s", "Out of memory for the network map, reconnecting");
         C.restart = true;
@@ -1517,6 +1524,10 @@ static void apply_sync(const uint8_t *pt, size_t len)
     nm->route_rules = route_rules;
     nm->max_route_rules = MAX_ROUTE_RULES;
     nm->own_key = C.pub_b64;
+#if CONFIG_NBL_DNS
+    nm->dns = dns;
+    nm->dns_cap = CONFIG_NBL_DNS_TABLE_SIZE;
+#endif
     if (nbl_netmap_decode(pt, len, nm) < 0) {
         ESP_LOGW(TAG, "Cannot decode SyncResponse: %s", nm->error ? nm->error : "?");
         goto done;
@@ -1548,8 +1559,18 @@ static void apply_sync(const uint8_t *pt, size_t len)
     }
     if (nm->has_map) {
         apply_map(nm);
+#if CONFIG_NBL_DNS
+        if (dns) {
+            nbl_dns_publish(nm);
+            C.st.dns_names = nm->dns_records;
+            st_publish();
+        }
+#endif
     }
 done:
+#if CONFIG_NBL_DNS
+    free(dns);
+#endif
     free(route_rules);
     free(rules);
     free(peers);
@@ -1899,6 +1920,9 @@ esp_err_t nbl_start(const nbl_config_t *cfg)
     if (!C.sig_q) {
         return ESP_ERR_NO_MEM;
     }
+#if CONFIG_NBL_DNS
+    nbl_dns_init();
+#endif
     if (nbl_wg_init(C.priv, wg_tx) != ESP_OK) {
         vQueueDelete(C.sig_q);
         return ESP_FAIL;

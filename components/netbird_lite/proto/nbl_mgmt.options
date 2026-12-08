@@ -45,3 +45,10 @@ management.Route.Peer                   type:FT_CALLBACK
 
 management.RouteFirewallRule.sourceRanges type:FT_CALLBACK
 management.RouteFirewallRule.destination  type:FT_CALLBACK
+
+management.DNSConfig.CustomZones          type:FT_CALLBACK
+management.CustomZone.Domain              type:FT_CALLBACK
+management.CustomZone.Records             type:FT_CALLBACK
+management.SimpleRecord.Name              type:FT_CALLBACK
+management.SimpleRecord.Class             type:FT_CALLBACK
+management.SimpleRecord.RData             type:FT_CALLBACK

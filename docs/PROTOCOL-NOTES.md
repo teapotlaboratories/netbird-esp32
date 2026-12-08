@@ -301,6 +301,31 @@ reference backend (`CONFIG_NBL_H2_NGHTTP2`).
   preferring peers it reaches directly. A device that peers only reach through the relay loses
   to any directly connected routing peer of the same network.
 
+## DNS (NetworkMap.DNSConfig)
+
+- `DNSConfig` (field 6 of `NetworkMap`): `ServiceEnable`, `NameServerGroups`, `CustomZones`. The
+  official client treats a missing `DNSConfig` as an empty one and serves no names when
+  `ServiceEnable` is false (DNS management disabled for the peer's groups).
+- `CustomZone`: `Domain` (FQDN with the final dot), `Records`, `SearchDomainDisabled`,
+  `NonAuthoritative`. The peer zone is authoritative; zones created in the dashboard are sent
+  non-authoritative. With a single zone the client treats it as authoritative (old servers did
+  not set field 4). netbird-lite ignores authority: names it does not find always go on to the
+  normal DNS.
+- `SimpleRecord`: `Name` (FQDN with the final dot), `Type` (1 A, 28 AAAA, 5 CNAME), `Class`
+  ("IN"), `TTL`, `RData` (the address, or the CNAME target with a final dot).
+- The zone's domain is a search domain unless `SearchDomainDisabled`; the official client adds it
+  to the host's resolver configuration, so `cinnabar` resolves on the host.
+- lwIP: `CONFIG_LWIP_HOOK_NETCONN_EXT_RESOLVE_CUSTOM` declares
+  `lwip_hook_netconn_external_resolve()`, which `netconn_gethostbyname()` (getaddrinfo,
+  gethostbyname) calls in the caller's task before its own DNS lookup. Return 1 to answer, 0 to
+  go on. `dns_gethostbyname()` (raw API, SNTP) does not call it.
+- Tested on the ESP32-S3 (2026-12-08): 47 names from 4 zones; `getaddrinfo()` on the device
+  returned the same addresses as the official client on cinnabar, for short and full names, any
+  case and with a final dot; unknown names and public names went on to the normal DNS.
+- On boards with the USB-Serial-JTAG console (ESP32-S3, C3, C6), opening the serial port resets
+  the chip, even with DTR and RTS held low. An uptime that restarts during a test can be the
+  serial monitor, not a crash.
+
 ## Hardware tests (2026-12-08, ESP32-S3)
 
 - Direct path through three NATs (an isolated test access point, the home router, a mobile
@@ -341,4 +366,7 @@ reference backend (`CONFIG_NBL_H2_NGHTTP2`).
 3. Long-term run of an unattended device with `CONFIG_NBL_OFFLINE_REBOOT` (tested only with a
    1-minute period and a 2-minute Wi-Fi outage).
 4. Many remote peers: a dynamic peer table, WireGuard peers activated only on demand.
-5. Optional: outbound filtering, IPv6 overlay, resolving NetBird DNS names.
+5. Optional: outbound filtering, IPv6 overlay.
+6. DNS: nameserver groups (match domains forwarded to the group's servers, a primary group as
+   the device's resolver), CNAME records, answering DNS queries from peers (needed for domain
+   routes on a routing peer, roadmap item 5).

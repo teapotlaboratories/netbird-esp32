@@ -7,8 +7,11 @@
 //   ICE/STUN   (CONFIG_NBL_DIRECT)    -> direct UDP paths to peers, on the WireGuard port
 //   WireGuard  (wireguard-lwip)       -> lwIP netif with the NetBird address
 //
-// Not included: TURN, SSH, DNS, using routes of other peers, Rosenpass, starting lazy connections
-// of our own, IPv6, SSO login (setup keys only).
+// DNS (CONFIG_NBL_DNS): NetBird names (A records of the network map's zones) for the device itself,
+// nbl_dns_lookup() and, with CONFIG_LWIP_HOOK_NETCONN_EXT_RESOLVE_CUSTOM, getaddrinfo().
+//
+// Not included: TURN, SSH, nameserver groups, using routes of other peers, Rosenpass, starting lazy
+// connections of our own, IPv6, SSO login (setup keys only).
 //
 // Unattended devices: CONFIG_NBL_OFFLINE_REBOOT (off by default) restarts the chip after a long
 // time without a network map and home relay.
@@ -85,6 +88,7 @@ typedef struct {
     int routes;            /* routing peer: IPv4 networks forwarded for other peers */
     int route_rules;       /* routing peer: route firewall entries in effect */
     uint32_t fwd_pass;     /* of acl_pass: packets forwarded to a routed network */
+    int dns_names;         /* NetBird names known (CONFIG_NBL_DNS), see nbl_dns_lookup() */
 } nbl_status_t;
 
 /** Starts the client tasks and returns immediately. Requires nvs_flash_init() and esp_netif with a
@@ -98,6 +102,13 @@ esp_err_t nbl_start(const nbl_config_t *cfg);
 void nbl_stop(void);
 /** Thread-safe: copies a consistent snapshot (all zero before nbl_start()). */
 void nbl_get_status(nbl_status_t *out);
+
+/** Looks up a NetBird name in the last network map: a peer ("cinnabar" or its full name) or an A
+ *  record of a zone created in the dashboard. A single label is tried in each zone's search domain.
+ *  Thread-safe. Returns ESP_OK and *ip4 (network byte order), ESP_ERR_NOT_FOUND (not a NetBird
+ *  name: ask the normal DNS), ESP_ERR_INVALID_ARG or, without CONFIG_NBL_DNS, ESP_ERR_NOT_SUPPORTED.
+ *  With CONFIG_LWIP_HOOK_NETCONN_EXT_RESOLVE_CUSTOM, getaddrinfo() does this by itself. */
+esp_err_t nbl_dns_lookup(const char *name, uint32_t *ip4);
 
 /** Erases the stored key and registration flag (new identity on the next start, which then needs a
  *  setup key). Call it before nbl_start(): a running client keeps its key until the next reboot. */

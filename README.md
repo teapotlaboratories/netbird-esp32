@@ -38,6 +38,7 @@ the Apache-2.0 license in case it is useful to you too.
 | WireGuard | [wireguard-lwip](https://github.com/smartalock/wireguard-lwip), small patch | lwIP network interface with the NetBird IP; transport is the relay instead of UDP |
 | Firewall | inbound filter at the interface (`nbl_acl`) | enforces the access policies from the network map (peer IP, protocol, port) |
 | Protobuf | nanopb with only the fields used | field numbers identical to upstream |
+| DNS | A records of the network map's zones, lwIP resolve hook (`CONFIG_NBL_DNS`) | `getaddrinfo("cinnabar")` on the device finds NetBird peers and dashboard records |
 
 Once connected, the device has a normal lwIP interface with its NetBird address. Sockets,
 `esp_http_server`, MQTT clients and everything else work over it unchanged.
@@ -59,7 +60,9 @@ relay connection drops.
   client: the home relay is the first of management's relay URLs to accept a connection, and of
   two peers on different relays the one with the lower public key connects to the other's
   (`CONFIG_NBL_RELAY_CONNS`, default 2: home plus one).
-- IPv4 only. No DNS, SSH, Rosenpass, posture checks. Lazy connections only in the passive role:
+- IPv4 only. No SSH, Rosenpass, posture checks. DNS only for the device itself: NetBird names
+  resolve on the device (see [NetBird names](#netbird-names)), but nameserver groups are not
+  used and the device answers no DNS queries from other peers. Lazy connections only in the passive role:
   a peer that goes idle (`GO_IDLE`) is reconnected when either side has traffic. The device does not use
   routes or exit nodes of other peers; it can *serve* IPv4 routes itself, see
   [Routing peer and exit node](#routing-peer-and-exit-node).
@@ -220,6 +223,27 @@ Limits:
   masqueraded route arrives.
 - `nbl_status_t` reports `routes`, `route_rules` and `fwd_pass` (forwarded packets). The
   example's `/status` page shows them.
+
+## NetBird names
+
+With `CONFIG_NBL_DNS` (default on) the device keeps the A records of the network map's DNS
+zones: the peer zone (`cinnabar.netbird.cloud`, or your own domain on a self-hosted server) and
+zones created in the dashboard. `nbl_dns_lookup()` looks names up in them. With
+`CONFIG_LWIP_HOOK_NETCONN_EXT_RESOLVE_CUSTOM=y` (set in the example), `getaddrinfo()`, and so
+`esp_http_client`, MQTT and anything else that resolves names, asks netbird-lite first:
+
+- a full name (`cinnabar.netbird.cloud`, with or without the final dot, any case) or, as on a
+  host running the official client, a single label (`cinnabar`) in each zone's search domain;
+- other names, and NetBird names that are not found, go to the normal DNS servers, so a NetBird
+  zone cannot make the management or relay servers unreachable;
+- the names follow the network map, and none are kept while DNS management is disabled for the
+  device's group in the dashboard.
+
+Not supported: AAAA and CNAME records (skipped), nameserver groups (the device keeps the DNS
+servers it got from DHCP), answering DNS queries from other peers. Space: `CONFIG_NBL_DNS_TABLE_SIZE`
+(4096 bytes, about 35 bytes per name); names that do not fit are logged. The example's
+`/resolve?name=N` page shows what `getaddrinfo()` and `nbl_dns_lookup()` return, and `/status`
+shows `dns_names`.
 
 ## Unattended devices
 

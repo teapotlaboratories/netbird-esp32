@@ -22,6 +22,7 @@
 #include "esp_system.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
+#include "lwip/netdb.h"
 #include "lwip/sockets.h"
 #include "netbird_lite.h"
 #include "nvs_flash.h"
@@ -57,12 +58,12 @@ static esp_err_t status_get(httpd_req_t *req)
     snprintf(buf, sizeof(buf),
              "{\"state\":%d,\"ip\":\"%s\",\"pubkey\":\"%s\",\"signal\":%d,\"relay\":%d,\"relays\":%d,\"peers\":%d,\"peers_up\":%d,\"peers_direct\":%d,"
              "\"rules\":%d,\"relay_rx\":%u,\"relay_tx\":%u,\"relay_dropped\":%u,\"relay_reconnects\":%u,"
-             "\"acl_pass\":%u,\"acl_drop\":%u,\"routes\":%d,\"route_rules\":%d,\"fwd_pass\":%u,"
+             "\"acl_pass\":%u,\"acl_drop\":%u,\"routes\":%d,\"route_rules\":%d,\"fwd_pass\":%u,\"dns_names\":%d,"
              "\"heap\":%u,\"heap_min\":%u,\"heap_largest\":%u,"
              "\"stack_ctrl\":%u,\"stack_relay\":%u,\"stack_tcpip\":%u,\"stack_main\":%u}\n",
              st.state, st.ip, st.pubkey, st.signal_up, st.relay_up, st.relays, st.peers, st.peers_up, st.peers_direct, st.acl_rules,
              (unsigned)st.relay_rx, (unsigned)st.relay_tx, (unsigned)st.relay_dropped, (unsigned)st.relay_reconnects,
-             (unsigned)st.acl_pass, (unsigned)st.acl_drop, st.routes, st.route_rules, (unsigned)st.fwd_pass,
+             (unsigned)st.acl_pass, (unsigned)st.acl_drop, st.routes, st.route_rules, (unsigned)st.fwd_pass, st.dns_names,
              (unsigned)esp_get_free_heap_size(),
              (unsigned)esp_get_minimum_free_heap_size(), (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_8BIT),
              stack_reserve("nbl_ctrl"), stack_reserve("nbl_relay"), stack_reserve("tiT"), stack_reserve("main"));
@@ -113,6 +114,38 @@ static esp_err_t blob_get(httpd_req_t *req)
         off += (long)m;
     }
     return httpd_resp_send_chunk(req, NULL, 0);
+}
+
+/* /resolve?name=N: getaddrinfo() as any application calls it, and nbl_dns_lookup() */
+static esp_err_t resolve_get(httpd_req_t *req)
+{
+    char q[160] = "", name[128] = "", res[256];
+    httpd_req_get_url_query_str(req, q, sizeof(q));
+    if (httpd_query_key_value(q, "name", name, sizeof(name)) != ESP_OK || !name[0]) {
+        return httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "usage: /resolve?name=NAME");
+    }
+    for (char *c = name; *c; c++) {
+        if (*c == '"' || *c == '\\' || (unsigned char)*c < 0x20) {
+            return httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "bad name");
+        }
+    }
+    char gai[16] = "", nbl[16] = "";
+    struct addrinfo hints = {.ai_family = AF_INET, .ai_socktype = SOCK_STREAM}, *ai = NULL;
+    int rc = getaddrinfo(name, NULL, &hints, &ai);
+    if (rc == 0 && ai) {
+        inet_ntoa_r(((struct sockaddr_in *)ai->ai_addr)->sin_addr, gai, sizeof(gai));
+    }
+    freeaddrinfo(ai);
+    uint32_t ip4;
+    esp_err_t e = nbl_dns_lookup(name, &ip4);
+    if (e == ESP_OK) {
+        struct in_addr a = {.s_addr = ip4};
+        inet_ntoa_r(a, nbl, sizeof(nbl));
+    }
+    snprintf(res, sizeof(res), "{\"name\":\"%s\",\"getaddrinfo\":\"%s\",\"gai_rc\":%d,\"netbird\":\"%s\"}\n", name, gai,
+             rc, nbl);
+    httpd_resp_set_type(req, "application/json");
+    return httpd_resp_send(req, res, HTTPD_RESP_USE_STRLEN);
 }
 
 static esp_err_t fetch_get(httpd_req_t *req)
@@ -226,6 +259,7 @@ void app_main(void)
             {.uri = "/echo", .method = HTTP_POST, .handler = echo_post},
             {.uri = "/blob", .method = HTTP_GET, .handler = blob_get},
             {.uri = "/fetch", .method = HTTP_GET, .handler = fetch_get},
+            {.uri = "/resolve", .method = HTTP_GET, .handler = resolve_get},
         };
         for (size_t i = 0; i < sizeof(uris) / sizeof(uris[0]); i++) {
             httpd_register_uri_handler(srv, &uris[i]);

@@ -138,6 +138,27 @@ typedef struct _management_RouteFirewallRule {
     uint32_t customProtocol;
 } management_RouteFirewallRule;
 
+typedef struct _management_SimpleRecord {
+    pb_callback_t Name;
+    int64_t Type;
+    pb_callback_t Class;
+    int64_t TTL;
+    pb_callback_t RData;
+} management_SimpleRecord;
+
+typedef struct _management_CustomZone {
+    pb_callback_t Domain;
+    pb_callback_t Records;
+    bool SearchDomainDisabled;
+    bool NonAuthoritative;
+} management_CustomZone;
+
+/* NameServerGroups (2) and ForwarderPort (4) are not used: nanopb skips them. */
+typedef struct _management_DNSConfig {
+    bool ServiceEnable;
+    pb_callback_t CustomZones;
+} management_DNSConfig;
+
 typedef struct _management_NetworkMap {
     uint64_t Serial;
     bool has_peerConfig;
@@ -145,6 +166,8 @@ typedef struct _management_NetworkMap {
     pb_callback_t remotePeers;
     bool remotePeersIsEmpty;
     pb_callback_t Routes;
+    bool has_DNSConfig;
+    management_DNSConfig DNSConfig;
     pb_callback_t FirewallRules;
     bool firewallRulesIsEmpty;
     pb_callback_t routesFirewallRules;
@@ -207,6 +230,9 @@ extern "C" {
 
 
 
+
+
+
 /* Initializer values for message structs */
 #define management_Empty_init_default            {0}
 #define management_ServerKeyResponse_init_default {"", 0}
@@ -223,7 +249,10 @@ extern "C" {
 #define management_FirewallRule_init_default     {{{NULL}, NULL}, _management_RuleDirection_MIN, _management_RuleAction_MIN, _management_RuleProtocol_MIN, {{NULL}, NULL}, false, management_PortInfo_init_default, 0, {{NULL}, NULL}}
 #define management_Route_init_default            {{{NULL}, NULL}, 0, {{NULL}, NULL}, 0}
 #define management_RouteFirewallRule_init_default {{{NULL}, NULL}, _management_RuleAction_MIN, {{NULL}, NULL}, _management_RuleProtocol_MIN, false, management_PortInfo_init_default, 0, 0}
-#define management_NetworkMap_init_default       {0, false, management_PeerConfig_init_default, {{NULL}, NULL}, 0, {{NULL}, NULL}, {{NULL}, NULL}, 0, {{NULL}, NULL}, 0}
+#define management_SimpleRecord_init_default     {{{NULL}, NULL}, 0, {{NULL}, NULL}, 0, {{NULL}, NULL}}
+#define management_CustomZone_init_default       {{{NULL}, NULL}, {{NULL}, NULL}, 0, 0}
+#define management_DNSConfig_init_default        {0, {{NULL}, NULL}}
+#define management_NetworkMap_init_default       {0, false, management_PeerConfig_init_default, {{NULL}, NULL}, 0, {{NULL}, NULL}, false, management_DNSConfig_init_default, {{NULL}, NULL}, 0, {{NULL}, NULL}, 0}
 #define management_SyncResponse_init_default     {false, management_NetbirdConfig_init_default, false, management_NetworkMap_init_default}
 #define management_LoginResponse_init_default    {false, management_NetbirdConfig_init_default, false, management_PeerConfig_init_default}
 #define management_Empty_init_zero               {0}
@@ -241,7 +270,10 @@ extern "C" {
 #define management_FirewallRule_init_zero        {{{NULL}, NULL}, _management_RuleDirection_MIN, _management_RuleAction_MIN, _management_RuleProtocol_MIN, {{NULL}, NULL}, false, management_PortInfo_init_zero, 0, {{NULL}, NULL}}
 #define management_Route_init_zero               {{{NULL}, NULL}, 0, {{NULL}, NULL}, 0}
 #define management_RouteFirewallRule_init_zero   {{{NULL}, NULL}, _management_RuleAction_MIN, {{NULL}, NULL}, _management_RuleProtocol_MIN, false, management_PortInfo_init_zero, 0, 0}
-#define management_NetworkMap_init_zero          {0, false, management_PeerConfig_init_zero, {{NULL}, NULL}, 0, {{NULL}, NULL}, {{NULL}, NULL}, 0, {{NULL}, NULL}, 0}
+#define management_SimpleRecord_init_zero        {{{NULL}, NULL}, 0, {{NULL}, NULL}, 0, {{NULL}, NULL}}
+#define management_CustomZone_init_zero          {{{NULL}, NULL}, {{NULL}, NULL}, 0, 0}
+#define management_DNSConfig_init_zero           {0, {{NULL}, NULL}}
+#define management_NetworkMap_init_zero          {0, false, management_PeerConfig_init_zero, {{NULL}, NULL}, 0, {{NULL}, NULL}, false, management_DNSConfig_init_zero, {{NULL}, NULL}, 0, {{NULL}, NULL}, 0}
 #define management_SyncResponse_init_zero        {false, management_NetbirdConfig_init_zero, false, management_NetworkMap_init_zero}
 #define management_LoginResponse_init_zero       {false, management_NetbirdConfig_init_zero, false, management_PeerConfig_init_zero}
 
@@ -296,11 +328,23 @@ extern "C" {
 #define management_RouteFirewallRule_portInfo_tag 5
 #define management_RouteFirewallRule_isDynamic_tag 6
 #define management_RouteFirewallRule_customProtocol_tag 8
+#define management_SimpleRecord_Name_tag         1
+#define management_SimpleRecord_Type_tag         2
+#define management_SimpleRecord_Class_tag        3
+#define management_SimpleRecord_TTL_tag          4
+#define management_SimpleRecord_RData_tag        5
+#define management_CustomZone_Domain_tag         1
+#define management_CustomZone_Records_tag        2
+#define management_CustomZone_SearchDomainDisabled_tag 3
+#define management_CustomZone_NonAuthoritative_tag 4
+#define management_DNSConfig_ServiceEnable_tag   1
+#define management_DNSConfig_CustomZones_tag     3
 #define management_NetworkMap_Serial_tag         1
 #define management_NetworkMap_peerConfig_tag     2
 #define management_NetworkMap_remotePeers_tag    3
 #define management_NetworkMap_remotePeersIsEmpty_tag 4
 #define management_NetworkMap_Routes_tag         5
+#define management_NetworkMap_DNSConfig_tag      6
 #define management_NetworkMap_FirewallRules_tag  8
 #define management_NetworkMap_firewallRulesIsEmpty_tag 9
 #define management_NetworkMap_routesFirewallRules_tag 10
@@ -430,12 +474,38 @@ X(a, STATIC,   SINGULAR, UINT32,   customProtocol,    8)
 #define management_RouteFirewallRule_DEFAULT NULL
 #define management_RouteFirewallRule_portInfo_MSGTYPE management_PortInfo
 
+#define management_SimpleRecord_FIELDLIST(X, a) \
+X(a, CALLBACK, SINGULAR, STRING,   Name,              1) \
+X(a, STATIC,   SINGULAR, INT64,    Type,              2) \
+X(a, CALLBACK, SINGULAR, STRING,   Class,             3) \
+X(a, STATIC,   SINGULAR, INT64,    TTL,               4) \
+X(a, CALLBACK, SINGULAR, STRING,   RData,             5)
+#define management_SimpleRecord_CALLBACK pb_default_field_callback
+#define management_SimpleRecord_DEFAULT NULL
+
+#define management_CustomZone_FIELDLIST(X, a) \
+X(a, CALLBACK, SINGULAR, STRING,   Domain,            1) \
+X(a, CALLBACK, REPEATED, MESSAGE,  Records,           2) \
+X(a, STATIC,   SINGULAR, BOOL,     SearchDomainDisabled,   3) \
+X(a, STATIC,   SINGULAR, BOOL,     NonAuthoritative,   4)
+#define management_CustomZone_CALLBACK pb_default_field_callback
+#define management_CustomZone_DEFAULT NULL
+#define management_CustomZone_Records_MSGTYPE management_SimpleRecord
+
+#define management_DNSConfig_FIELDLIST(X, a) \
+X(a, STATIC,   SINGULAR, BOOL,     ServiceEnable,     1) \
+X(a, CALLBACK, REPEATED, MESSAGE,  CustomZones,       3)
+#define management_DNSConfig_CALLBACK pb_default_field_callback
+#define management_DNSConfig_DEFAULT NULL
+#define management_DNSConfig_CustomZones_MSGTYPE management_CustomZone
+
 #define management_NetworkMap_FIELDLIST(X, a) \
 X(a, STATIC,   SINGULAR, UINT64,   Serial,            1) \
 X(a, STATIC,   OPTIONAL, MESSAGE,  peerConfig,        2) \
 X(a, CALLBACK, REPEATED, MESSAGE,  remotePeers,       3) \
 X(a, STATIC,   SINGULAR, BOOL,     remotePeersIsEmpty,   4) \
 X(a, CALLBACK, REPEATED, MESSAGE,  Routes,            5) \
+X(a, STATIC,   OPTIONAL, MESSAGE,  DNSConfig,         6) \
 X(a, CALLBACK, REPEATED, MESSAGE,  FirewallRules,     8) \
 X(a, STATIC,   SINGULAR, BOOL,     firewallRulesIsEmpty,   9) \
 X(a, CALLBACK, REPEATED, MESSAGE,  routesFirewallRules,  10) \
@@ -445,6 +515,7 @@ X(a, STATIC,   SINGULAR, BOOL,     routesFirewallRulesIsEmpty,  11)
 #define management_NetworkMap_peerConfig_MSGTYPE management_PeerConfig
 #define management_NetworkMap_remotePeers_MSGTYPE management_RemotePeerConfig
 #define management_NetworkMap_Routes_MSGTYPE management_Route
+#define management_NetworkMap_DNSConfig_MSGTYPE management_DNSConfig
 #define management_NetworkMap_FirewallRules_MSGTYPE management_FirewallRule
 #define management_NetworkMap_routesFirewallRules_MSGTYPE management_RouteFirewallRule
 
@@ -479,6 +550,9 @@ extern const pb_msgdesc_t management_PortInfo_msg;
 extern const pb_msgdesc_t management_FirewallRule_msg;
 extern const pb_msgdesc_t management_Route_msg;
 extern const pb_msgdesc_t management_RouteFirewallRule_msg;
+extern const pb_msgdesc_t management_SimpleRecord_msg;
+extern const pb_msgdesc_t management_CustomZone_msg;
+extern const pb_msgdesc_t management_DNSConfig_msg;
 extern const pb_msgdesc_t management_NetworkMap_msg;
 extern const pb_msgdesc_t management_SyncResponse_msg;
 extern const pb_msgdesc_t management_LoginResponse_msg;
@@ -499,6 +573,9 @@ extern const pb_msgdesc_t management_LoginResponse_msg;
 #define management_FirewallRule_fields &management_FirewallRule_msg
 #define management_Route_fields &management_Route_msg
 #define management_RouteFirewallRule_fields &management_RouteFirewallRule_msg
+#define management_SimpleRecord_fields &management_SimpleRecord_msg
+#define management_CustomZone_fields &management_CustomZone_msg
+#define management_DNSConfig_fields &management_DNSConfig_msg
 #define management_NetworkMap_fields &management_NetworkMap_msg
 #define management_SyncResponse_fields &management_SyncResponse_msg
 #define management_LoginResponse_fields &management_LoginResponse_msg
@@ -512,6 +589,9 @@ extern const pb_msgdesc_t management_LoginResponse_msg;
 /* management_FirewallRule_size depends on runtime parameters */
 /* management_Route_size depends on runtime parameters */
 /* management_RouteFirewallRule_size depends on runtime parameters */
+/* management_SimpleRecord_size depends on runtime parameters */
+/* management_CustomZone_size depends on runtime parameters */
+/* management_DNSConfig_size depends on runtime parameters */
 /* management_NetworkMap_size depends on runtime parameters */
 /* management_SyncResponse_size depends on runtime parameters */
 /* management_LoginResponse_size depends on runtime parameters */

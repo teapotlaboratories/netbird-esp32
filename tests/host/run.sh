@@ -145,7 +145,7 @@ echo "== unit tests =="
 "$OUT/test_relay"
 "$CC" "${CFLAGS[@]}" -Werror "${SAN[@]}" test_wire.c -o "$OUT/test_wire"
 "$OUT/test_wire"
-"$CC" "${CFLAGS[@]}" -Werror "${SAN[@]}" "${PB[@]}" test_rules.c "$SRC/nbl_netmap.c" "$SRC/nbl_acl.c" \
+"$CC" "${CFLAGS[@]}" -Werror "${SAN[@]}" "${PB[@]}" test_rules.c "$SRC/nbl_netmap.c" "$SRC/nbl_dns.c" "$SRC/nbl_acl.c" \
   "$NL/proto_gen/nbl_mgmt.pb.c" "${NANOPB[@]}" -o "$OUT/test_rules"
 "$OUT/test_rules"
 "$CC" "${CFLAGS[@]}" -Werror "${SAN[@]}" test_stun.c "${STUN_SRCS[@]}" -o "$OUT/test_stun"
@@ -164,7 +164,7 @@ echo "== building fuzz targets =="
 "$CLANG" "${CFLAGS[@]}" "${FUZZ_SAN[@]}" fuzz/fuzz_h2p.c "${H2P_SRCS[@]}" -o "$OUT/fuzz_h2p"
 "$CLANG" "${CFLAGS[@]}" "${FUZZ_SAN[@]}" fuzz/fuzz_relay.c "${RELAY_SRCS[@]}" -o "$OUT/fuzz_relay"
 "$CLANG" "${CFLAGS[@]}" "${FUZZ_SAN[@]}" fuzz/fuzz_acl.c "$SRC/nbl_acl.c" -o "$OUT/fuzz_acl"
-"$CLANG" "${CFLAGS[@]}" "${FUZZ_SAN[@]}" "${PB[@]}" fuzz/fuzz_wire.c "$SRC/nbl_netmap.c" \
+"$CLANG" "${CFLAGS[@]}" "${FUZZ_SAN[@]}" "${PB[@]}" fuzz/fuzz_wire.c "$SRC/nbl_netmap.c" "$SRC/nbl_dns.c" \
   "$NL/proto_gen/nbl_mgmt.pb.c" "$NL/proto_gen/nbl_signal.pb.c" "${NANOPB[@]}" -o "$OUT/fuzz_wire"
 "$CLANG" "${CFLAGS[@]}" "${FUZZ_SAN[@]}" fuzz/fuzz_stun.c "${STUN_SRCS[@]}" -o "$OUT/fuzz_stun"
 

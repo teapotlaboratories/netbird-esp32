@@ -8,6 +8,11 @@ All notable changes to this project are documented here. The format follows
 
 ### Added
 
+- NetBird names (`CONFIG_NBL_DNS`, on by default): the A records of the network map's DNS zones
+  (peer names and dashboard zones) for `nbl_dns_lookup()` and, with
+  `CONFIG_LWIP_HOOK_NETCONN_EXT_RESOLVE_CUSTOM` (set in the example), `getaddrinfo()`. Short names
+  resolve in the zones' search domains; other names go to the normal DNS. `nbl_status_t.dns_names`;
+  example page `/resolve?name=`. Nameserver groups are not used.
 - Direct peer-to-peer connections (`CONFIG_NBL_DIRECT`, on by default): ICE compatible with the
   official client, with host and STUN server-reflexive candidates on one UDP port
   (`CONFIG_NBL_WG_PORT`, 51820) shared with WireGuard. Falls back to the relay when the direct

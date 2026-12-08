@@ -4,6 +4,9 @@
 // peer, the IPv4 routes it serves and their firewall rules. Pure C on top of
 // nanopb, so it is unit-tested and fuzzed on the host (tests/host/test_rules.c, fuzz_wire.c).
 //
+// DNS: the A records of DNSConfig.CustomZones (the peer zone and zones created in the dashboard)
+// are packed into a caller-supplied buffer for nbl_dns.h. Nameserver groups are not used.
+//
 // Robustness: every string, byte string and repeated field the server controls is read through a
 // callback. A value that is longer than expected only affects its own entry and never makes nanopb
 // reject the whole network map.
@@ -18,6 +21,7 @@
 #include <stdint.h>
 
 #include "nbl_acl.h"
+#include "nbl_dns.h"
 #include "pb_decode.h"
 
 #ifdef __cplusplus
@@ -45,6 +49,8 @@ bool nbl_pb_decode_str(pb_istream_t *s, const pb_field_t *f, void **arg);
 #define NBL_NM_ADDR_CAP 20           /* "a.b.c.d/nn" */
 #define NBL_NM_MAX_SOURCES 4         /* IPv4 source prefixes per firewall rule (the server sends 1) */
 #define NBL_NM_MAX_ROUTES 8          /* IPv4 routes served by this device */
+#define NBL_NM_DNS_ZONES 4           /* zones whose domain is kept as a search domain */
+#define NBL_NM_DNS_NAME_CAP NBL_DNS_NAME_CAP
 
 typedef struct {
     uint32_t net;    /* network byte order, host bits cleared */
@@ -66,6 +72,8 @@ typedef struct {
     nbl_acl_rule_t *route_rules; /* room for max_route_rules entries; NULL: route rules ignored */
     int max_route_rules;
     const char *own_key;    /* our public key (base64): skipped in the peer list. May be NULL. */
+    uint8_t *dns;           /* room for dns_cap bytes of records (nbl_dns.h format); NULL: no DNS */
+    size_t dns_cap;
 
     /* Results. NetbirdConfig: */
     bool has_signal;        /* signal_uri is set */
@@ -113,6 +121,18 @@ typedef struct {
     int rfw_malformed;
     int rfw_truncated;
     bool route_deny_lost;   /* a route DROP rule was unreadable or did not fit: n_route_rules is 0 */
+
+    /* DNSConfig: */
+    bool has_dns;           /* the map carried a DNSConfig */
+    bool dns_enabled;       /* ServiceEnable: DNS is managed for this peer (otherwise no records) */
+    char dns_search[NBL_NM_DNS_ZONES][NBL_NM_DNS_NAME_CAP]; /* domains of zones with search on */
+    int n_dns_search;
+    int dns_zones;          /* zones in the map */
+    size_t dns_len;         /* bytes used in dns[] */
+    int dns_records;        /* A records in dns[] */
+    int dns_other;          /* records of other types (AAAA, CNAME): skipped */
+    int dns_bad;            /* unreadable name or address: skipped */
+    int dns_truncated;      /* A records that did not fit into dns[] */
 
     const char *error;      /* nanopb error message if nbl_netmap_decode() failed */
 } nbl_netmap_t;

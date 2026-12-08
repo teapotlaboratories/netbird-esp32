@@ -8,6 +8,8 @@ CONFIG_PARTITION_TABLE_SINGLE_APP_LARGE=y
 CONFIG_ESPTOOLPY_FLASHSIZE_4MB=y
 CONFIG_COMPILER_OPTIMIZATION_SIZE=y
 CONFIG_EXAMPLE_CONNECT_IPV6=n
+# getaddrinfo() asks netbird-lite first, so NetBird names ("cinnabar") resolve (CONFIG_NBL_DNS)
+CONFIG_LWIP_HOOK_NETCONN_EXT_RESOLVE_CUSTOM=y
 # example_connect() gives up on Wi-Fi after CONFIG_EXAMPLE_WIFI_CONN_MAX_RETRY failed attempts
 # (default 6, about 15 s) and never tries again: a short Wi-Fi outage left the device offline until
 # a power cycle, and no Wi-Fi at boot made ESP_ERROR_CHECK(example_connect()) abort. Retry forever.

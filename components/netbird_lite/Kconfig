@@ -154,6 +154,26 @@ menu "netbird-lite"
         help
             Measured peak use is about 3.5 KB (TLS handshake to the relay).
 
+    config NBL_DNS
+        bool "Resolve NetBird names"
+        default y
+        help
+            Keeps the A records of the network map's DNS zones (peer names such as "cinnabar" or
+            "cinnabar.netbird.cloud", and zones created in the dashboard) for nbl_dns_lookup().
+            With CONFIG_LWIP_HOOK_NETCONN_EXT_RESOLVE_CUSTOM (Component config > LWIP > Hooks),
+            getaddrinfo() and everything built on it resolve them too; other names still go to
+            the normal DNS servers. Nameserver groups are not used. Costs the records only
+            (about 35 bytes per name).
+
+    config NBL_DNS_TABLE_SIZE
+        int "Space for NetBird names (bytes)"
+        depends on NBL_DNS
+        default 4096
+        range 256 65536
+        help
+            Per name: its length plus 5 bytes. Allocated while a network map is decoded; the names
+            are then kept in a copy of the size actually used. Names that do not fit are logged.
+
     config NBL_OFFLINE_REBOOT
         bool "Reboot after a long loss of the NetBird connection"
         default n

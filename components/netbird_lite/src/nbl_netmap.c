@@ -640,6 +640,91 @@ static bool cb_route_rule(pb_istream_t *s, const pb_field_t *f, void **arg)
 
 /* ============================== SyncResponse ============================== */
 
+/* ---------------- DNS ---------------- */
+
+typedef struct {
+    nbl_netmap_t *nm;
+    bool skip; /* records of this zone are not kept (DNS disabled, no buffer) */
+} zone_ctx_t;
+
+/* SimpleRecord: A records with an IPv4 address go into nm->dns (nbl_dns.h format). */
+static bool cb_dns_record(pb_istream_t *s, const pb_field_t *f, void **arg)
+{
+    (void)f;
+    zone_ctx_t *zc = *arg;
+    nbl_netmap_t *nm = zc->nm;
+    char name[NBL_NM_DNS_NAME_CAP + 1], cls[8], rdata[24], norm[NBL_NM_DNS_NAME_CAP];
+    nbl_pb_str_t name_arg = {name, sizeof(name), false, false};
+    nbl_pb_str_t cls_arg = {cls, sizeof(cls), false, false};
+    nbl_pb_str_t rdata_arg = {rdata, sizeof(rdata), false, false};
+    name[0] = cls[0] = rdata[0] = 0;
+    management_SimpleRecord r = management_SimpleRecord_init_zero;
+    r.Name.funcs.decode = nbl_pb_decode_str;
+    r.Name.arg = &name_arg;
+    r.Class.funcs.decode = nbl_pb_decode_str;
+    r.Class.arg = &cls_arg;
+    r.RData.funcs.decode = nbl_pb_decode_str;
+    r.RData.arg = &rdata_arg;
+    if (!pb_decode(s, management_SimpleRecord_fields, &r)) {
+        nm->dns_bad++;
+        return skip_rest(s);
+    }
+    if (zc->skip) {
+        return true;
+    }
+    if (r.Type != 1 || (cls[0] && strcmp(cls, "IN") != 0)) {
+        nm->dns_other++; /* AAAA (28), CNAME (5), ...: not used */
+        return true;
+    }
+    uint32_t ip;
+    int pfx;
+    int nl = name_arg.bad ? -1 : nbl_dns_norm(name, strlen(name), norm, sizeof(norm), NULL);
+    if (nl < 0 || rdata_arg.bad || !nbl_nm_parse_ip4(rdata, &ip, &pfx) || pfx != -1) {
+        nm->dns_bad++;
+        return true;
+    }
+    size_t need = 4 + (size_t)nl + 1;
+    if (nm->dns_len + need > nm->dns_cap) {
+        nm->dns_truncated++;
+        return true;
+    }
+    memcpy(nm->dns + nm->dns_len, &ip, 4);
+    memcpy(nm->dns + nm->dns_len + 4, norm, (size_t)nl + 1);
+    nm->dns_len += need;
+    nm->dns_records++;
+    return true;
+}
+
+static bool cb_dns_zone(pb_istream_t *s, const pb_field_t *f, void **arg)
+{
+    (void)f;
+    nbl_netmap_t *nm = *arg;
+    char domain[NBL_NM_DNS_NAME_CAP + 1];
+    nbl_pb_str_t domain_arg = {domain, sizeof(domain), false, false};
+    domain[0] = 0;
+    zone_ctx_t zc = {nm, !nm->dns};
+    size_t start = nm->dns_len;
+    int start_n = nm->dns_records;
+    management_CustomZone z = management_CustomZone_init_zero;
+    z.Domain.funcs.decode = nbl_pb_decode_str;
+    z.Domain.arg = &domain_arg;
+    z.Records.funcs.decode = cb_dns_record;
+    z.Records.arg = &zc;
+    nm->dns_zones++;
+    if (!pb_decode(s, management_CustomZone_fields, &z)) {
+        nm->dns_len = start; /* drop the records of a broken zone */
+        nm->dns_records = start_n;
+        nm->dns_bad++;
+        return skip_rest(s);
+    }
+    char norm[NBL_NM_DNS_NAME_CAP];
+    if (!z.SearchDomainDisabled && !domain_arg.bad && nm->n_dns_search < NBL_NM_DNS_ZONES &&
+        nbl_dns_norm(domain, strlen(domain), norm, sizeof(norm), NULL) > 0) {
+        memcpy(nm->dns_search[nm->n_dns_search++], norm, sizeof(norm));
+    }
+    return true;
+}
+
 int nbl_netmap_decode(const uint8_t *buf, size_t len, nbl_netmap_t *nm)
 {
     nbl_nm_peer_t *peers = nm->peers;
@@ -649,7 +734,11 @@ int nbl_netmap_decode(const uint8_t *buf, size_t len, nbl_netmap_t *nm)
     nbl_acl_rule_t *route_rules = nm->route_rules;
     int max_route_rules = route_rules ? nm->max_route_rules : 0;
     const char *own_key = nm->own_key;
+    uint8_t *dns = nm->dns;
+    size_t dns_cap = dns ? nm->dns_cap : 0;
     memset(nm, 0, sizeof(*nm));
+    nm->dns = dns;
+    nm->dns_cap = dns_cap;
     nm->peers = peers;
     nm->max_peers = max_peers;
     nm->rules = rules;
@@ -683,6 +772,8 @@ int nbl_netmap_decode(const uint8_t *buf, size_t len, nbl_netmap_t *nm)
     r.NetworkMap.Routes.arg = nm;
     r.NetworkMap.routesFirewallRules.funcs.decode = cb_route_rule;
     r.NetworkMap.routesFirewallRules.arg = nm;
+    r.NetworkMap.DNSConfig.CustomZones.funcs.decode = cb_dns_zone;
+    r.NetworkMap.DNSConfig.CustomZones.arg = nm;
 
     pb_istream_t is = pb_istream_from_buffer(buf, len);
     if (!pb_decode(&is, management_SyncResponse_fields, &r)) {
@@ -707,6 +798,14 @@ int nbl_netmap_decode(const uint8_t *buf, size_t len, nbl_netmap_t *nm)
         nm->serial = r.NetworkMap.Serial;
         nm->has_peer_config = r.NetworkMap.has_peerConfig;
         nm->mtu = r.NetworkMap.peerConfig.mtu;
+        nm->has_dns = r.NetworkMap.has_DNSConfig;
+        nm->dns_enabled = nm->has_dns && r.NetworkMap.DNSConfig.ServiceEnable;
+    }
+    if (!nm->dns_enabled) {
+        /* DNS management disabled for this peer: the official client then serves no names */
+        nm->dns_len = 0;
+        nm->dns_records = 0;
+        nm->n_dns_search = 0;
     }
     if (nm->deny_lost) {
         nm->n_rules = 0;

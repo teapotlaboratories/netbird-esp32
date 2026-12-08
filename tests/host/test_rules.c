@@ -161,7 +161,11 @@ static int decode(const buf_t *msg, int max_rules)
             fclose(f);
         }
     }
+    uint8_t *dns = g_nm.dns; /* set by test_dns() before decode() */
+    size_t dns_cap = g_nm.dns_cap;
     memset(&g_nm, 0, sizeof(g_nm));
+    g_nm.dns = dns;
+    g_nm.dns_cap = dns_cap;
     memset(g_rules, 0xee, sizeof(g_rules));
     memset(g_rrules, 0xee, sizeof(g_rrules));
     g_nm.peers = g_peers;
@@ -700,6 +704,99 @@ static void test_routes(void)
     CHECK(g_nm.routes_mine == 1 && g_nm.n_routes == 1 && g_nm.n_route_rules == 0 && g_nm.rfw_truncated == 1);
 }
 
+/* DNSConfig (field 6): ServiceEnable=1 CustomZones=3 {Domain=1 Records=2 {Name=1 Type=2 Class=3
+ * TTL=4 RData=5} SearchDomainDisabled=3 NonAuthoritative=4} */
+static void w_record(buf_t *zone, const char *name, int type, const char *cls, const char *rdata)
+{
+    buf_t r = {.n = 0};
+    w_str(&r, 1, name);
+    w_int(&r, 2, (uint64_t)type);
+    if (cls) {
+        w_str(&r, 3, cls);
+    }
+    w_int(&r, 4, 300);
+    w_str(&r, 5, rdata);
+    w_msg(zone, 2, &r);
+}
+
+static bool dns_is(const char *name, const char *want)
+{
+    uint32_t got = 0;
+    bool f = nbl_dns_find(g_nm.dns, g_nm.dns_len, g_nm.dns_search, g_nm.n_dns_search, name, &got);
+    return want ? f && got == ip(want) : !f;
+}
+
+static void test_dns(void)
+{
+    static buf_t map, msg, dnsc, zone;
+    static uint8_t dnsbuf[160];
+    w_map_head(&map, 7, "100.64.0.1/16");
+    dnsc.n = 0;
+    w_int(&dnsc, 1, 1);
+    /* the peer zone */
+    zone.n = 0;
+    w_str(&zone, 1, "NetBird.Selfhosted.");
+    w_record(&zone, "cinnabar.netbird.selfhosted.", 1, "IN", "100.64.0.2");
+    w_record(&zone, "Halite.netbird.selfhosted.", 1, "IN", "100.64.0.3");
+    w_record(&zone, "v6.netbird.selfhosted.", 28, "IN", "fd00::1");         /* AAAA: skipped */
+    w_record(&zone, "bad.netbird.selfhosted.", 1, "IN", "100.64.0.300");    /* bad address */
+    w_record(&zone, "bad two.netbird.selfhosted.", 1, "IN", "100.64.0.4");  /* bad name */
+    w_record(&zone, "net.netbird.selfhosted.", 1, "IN", "100.64.0.0/16");   /* not an address */
+    w_record(&zone, "noclass.netbird.selfhosted.", 1, NULL, "100.64.0.5");
+    w_msg(&dnsc, 3, &zone);
+    /* a dashboard zone without search domain, and a CNAME */
+    zone.n = 0;
+    w_str(&zone, 1, "lab.example.");
+    w_record(&zone, "printer.lab.example.", 1, "IN", "192.168.1.9");
+    w_record(&zone, "www.lab.example.", 5, "IN", "printer.lab.example.");
+    w_int(&zone, 3, 1);
+    w_int(&zone, 4, 1);
+    w_msg(&dnsc, 3, &zone);
+    w_msg(&map, 6, &dnsc);
+    w_sync(&msg, &map);
+    g_nm.dns = dnsbuf;
+    g_nm.dns_cap = sizeof(dnsbuf);
+    CHECK(decode(&msg, 8) == 0);
+    CHECK(g_nm.has_dns && g_nm.dns_enabled && g_nm.dns_zones == 2);
+    CHECK(g_nm.dns_records == 4 && g_nm.dns_other == 2 && g_nm.dns_bad == 3 && g_nm.dns_truncated == 0);
+    CHECK(g_nm.n_dns_search == 1 && !strcmp(g_nm.dns_search[0], "netbird.selfhosted"));
+    CHECK(dns_is("cinnabar", "100.64.0.2"));
+    CHECK(dns_is("CINNABAR.netbird.selfhosted", "100.64.0.2"));
+    CHECK(dns_is("cinnabar.netbird.selfhosted.", "100.64.0.2"));
+    CHECK(dns_is("halite", "100.64.0.3"));
+    CHECK(dns_is("noclass", "100.64.0.5"));
+    CHECK(dns_is("printer.lab.example", "192.168.1.9"));
+    CHECK(dns_is("printer", NULL));        /* search domain disabled for lab.example */
+    CHECK(dns_is("cinnabar.", NULL));      /* a final dot: no search */
+    CHECK(dns_is("cinnabar.other", NULL));
+    CHECK(dns_is("v6", NULL) && dns_is("bad", NULL) && dns_is("", NULL) && dns_is(".", NULL));
+    CHECK(dns_is("cinnabar..netbird.selfhosted", NULL) && dns_is("a b", NULL));
+    CHECK(dns_is("100.64.0.2", NULL) && dns_is("tunnel.example.com", NULL));
+
+    /* a table that is too small keeps the records that fit */
+    g_nm.dns = dnsbuf;
+    g_nm.dns_cap = 40;
+    CHECK(decode(&msg, 8) == 0 && g_nm.dns_records == 1 && g_nm.dns_truncated == 3 && g_nm.dns_len <= 40);
+    CHECK(dns_is("cinnabar", "100.64.0.2") && dns_is("halite", NULL));
+
+    /* DNS management disabled for this peer (ServiceEnable false): no names */
+    w_map_head(&map, 8, "100.64.0.1/16");
+    buf_t d2 = {.n = 0};
+    w_msg(&d2, 3, &zone);
+    w_msg(&map, 6, &d2);
+    w_sync(&msg, &map);
+    g_nm.dns = dnsbuf;
+    g_nm.dns_cap = sizeof(dnsbuf);
+    CHECK(decode(&msg, 8) == 0 && g_nm.has_dns && !g_nm.dns_enabled && g_nm.dns_records == 0 && g_nm.dns_len == 0);
+
+    /* no buffer: zones are counted, no records kept */
+    w_map_head(&map, 9, "100.64.0.1/16");
+    w_msg(&map, 6, &dnsc);
+    w_sync(&msg, &map);
+    g_nm.dns = NULL;
+    CHECK(decode(&msg, 8) == 0 && g_nm.dns_enabled && g_nm.dns_zones == 2 && g_nm.dns_records == 0);
+}
+
 int main(void)
 {
     test_parsers();
@@ -711,6 +808,7 @@ int main(void)
     test_peers();
     test_config();
     test_routes();
+    test_dns();
     printf("test_rules: %d checks, %d failures\n", checks, fails);
     return fails ? 1 : 0;
 }

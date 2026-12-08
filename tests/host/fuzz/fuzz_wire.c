@@ -69,7 +69,19 @@ int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size)
         nm.route_rules = max_rrules ? rrules : NULL;
         nm.max_route_rules = max_rrules;
         nm.own_key = OWN_KEY;
+        uint8_t dns[96];
+        nm.dns = (data[0] & 0x80) ? dns : NULL;
+        nm.dns_cap = sizeof(dns);
         if (nbl_netmap_decode(data, size, &nm) == 0) {
+            REQUIRE(nm.dns_len <= (nm.dns ? sizeof(dns) : 0) && nm.n_dns_search <= NBL_NM_DNS_ZONES);
+            for (int z = 0; z < nm.n_dns_search; z++) {
+                REQUIRE(terminated(nm.dns_search[z], sizeof(nm.dns_search[z])));
+            }
+            uint32_t ip4;
+            nbl_dns_find(nm.dns, nm.dns_len, nm.dns_search, nm.n_dns_search, "a", &ip4);
+            if (nm.dns_len > 4) {
+                REQUIRE(nbl_dns_find(nm.dns, nm.dns_len, nm.dns_search, nm.n_dns_search, (const char *)nm.dns + 4, &ip4));
+            }
             REQUIRE(nm.n_peers >= 0 && nm.n_peers <= max_peers && nm.n_rules >= 0 && nm.n_rules <= max_rules);
             REQUIRE(!nm.deny_lost || nm.n_rules == 0);
             REQUIRE(terminated(nm.signal_uri, sizeof(nm.signal_uri)) && terminated(nm.relay_url, sizeof(nm.relay_url)));

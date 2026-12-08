@@ -126,12 +126,34 @@ message RouteFirewallRule {
   uint32 customProtocol = 8;
 }
 
+message SimpleRecord {
+  string Name = 1;
+  int64 Type = 2;
+  string Class = 3;
+  int64 TTL = 4;
+  string RData = 5;
+}
+
+message CustomZone {
+  string Domain = 1;
+  repeated SimpleRecord Records = 2;
+  bool SearchDomainDisabled = 3;
+  bool NonAuthoritative = 4;
+}
+
+// NameServerGroups (2) and ForwarderPort (4) are not used: nanopb skips them.
+message DNSConfig {
+  bool ServiceEnable = 1;
+  repeated CustomZone CustomZones = 3;
+}
+
 message NetworkMap {
   uint64 Serial = 1;
   PeerConfig peerConfig = 2;
   repeated RemotePeerConfig remotePeers = 3;
   bool remotePeersIsEmpty = 4;
   repeated Route Routes = 5;
+  DNSConfig DNSConfig = 6;
   repeated FirewallRule FirewallRules = 8;
   bool firewallRulesIsEmpty = 9;
   repeated RouteFirewallRule routesFirewallRules = 10;
