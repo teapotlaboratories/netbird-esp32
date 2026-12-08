@@ -55,7 +55,10 @@ relay connection drops.
   server-reflexive (STUN) candidates on one UDP port, shared with WireGuard. Peers it cannot reach
   directly (symmetric NAT on both sides, blocked UDP) stay on the NetBird relay, which only sees
   WireGuard ciphertext.
-- Only TLS relays (`rels://`), no QUIC relay. Remote peers must use the same relay server.
+- Only TLS relays (`rels://`), no QUIC relay. Several relay servers work as with the official
+  client: the home relay is the first of management's relay URLs to accept a connection, and of
+  two peers on different relays the one with the lower public key connects to the other's
+  (`CONFIG_NBL_RELAY_CONNS`, default 2: home plus one).
 - IPv4 only. No DNS, SSH, Rosenpass, posture checks. Lazy connections only in the passive role:
   a peer that goes idle (`GO_IDLE`) is reconnected when either side has traffic. The device does not use
   routes or exit nodes of other peers; it can *serve* IPv4 routes itself, see
@@ -164,6 +167,7 @@ Kconfig (`idf.py menuconfig` -> *netbird-lite*):
 | `NBL_MAX_PEERS` | 4 | remote peers (1-64), about 1.1 KB of RAM each; above 8 only with PSRAM (ESP32-S3 example: 32) |
 | `NBL_DIRECT` | y | direct peer-to-peer connections (ICE over UDP); off: relay only |
 | `NBL_WG_PORT` | 51820 | UDP port for direct connections (WireGuard and STUN share it) |
+| `NBL_RELAY_CONNS` | 2 | relay server connections: home plus relays of peers (1-8); each extra one is opened only while needed, ~27 KB buffers + TLS + task (ESP32-S3 example: 4) |
 | `NBL_MAX_RULES` | 32 | inbound firewall rules |
 | `NBL_ACL_ENFORCE` | y | enforce the NetBird access policies on inbound traffic |
 | `NBL_CT_ENTRIES` | 16 | connection tracking entries (16 bytes each) |

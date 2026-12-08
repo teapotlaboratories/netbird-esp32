@@ -93,8 +93,8 @@ bool nbl_pb_decode_str(pb_istream_t *s, const pb_field_t *f, void **arg)
     return true;
 }
 
-/* RelayConfig.urls: keep the first rels:// URL (the only scheme nbl_relay implements), otherwise
- * the first URL. Only one relay connection exists: remote peers must use the same relay. */
+/* RelayConfig.urls: relay_url is the first rels:// URL (the only scheme nbl_relay implements),
+ * otherwise the first URL; relay_list holds the rels:// URLs, the candidates for the home relay. */
 static bool cb_relay_url(pb_istream_t *s, const pb_field_t *f, void **arg)
 {
     nbl_netmap_t *nm = *arg;
@@ -110,6 +110,9 @@ static bool cb_relay_url(pb_istream_t *s, const pb_field_t *f, void **arg)
         return true;
     }
     bool tls = !strncmp(url, "rels://", 7);
+    if (tls && nm->n_relay_list < NBL_NM_RELAY_LIST) {
+        memcpy(nm->relay_list[nm->n_relay_list++], url, sizeof(url));
+    }
     if (!nm->relay_url[0] || (tls && strncmp(nm->relay_url, "rels://", 7) != 0)) {
         memcpy(nm->relay_url, url, sizeof(url));
     }

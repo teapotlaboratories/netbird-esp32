@@ -113,6 +113,8 @@ typedef struct {
     bool remote_known;   /* offer or answer received from the remote peer */
     bool need_answer;    /* offer received: answered from the session loop once our relay is up */
     char remote_relay[RELAY_ADDR_CAP];
+    volatile int8_t rconn; /* relay connection to the peer (read by WireGuard TX in the tcpip thread) */
+    bool rconn_warned;
     bool wg_requested;
     bool up;
     int64_t last_offer_us;
@@ -959,7 +961,7 @@ static int wg_tx(int tag, const uint8_t *pkt, size_t len)
     if (i < 0 || i >= MAX_PEERS || !C.peers[i].used) {
         return -1;
     }
-    return nbl_relay_send(C.peers[i].relay_id, pkt, len);
+    return nbl_relay_send(C.peers[i].rconn, C.peers[i].relay_id, pkt, len);
 }
 
 static void relay_rx(const uint8_t src_id[NBL_RELAY_ID_LEN], const uint8_t *wg, size_t len)
@@ -1398,7 +1400,7 @@ static int ice_poll(int64_t now)
             }
             p->direct = st.direct;
         }
-        direct += st.direct;
+        direct += st.direct && p->up; /* a subset of peers_up, as documented */
         if (st.failed && !st.direct && can_offer && !p->idle && now >= p->ice_retry_us) {
             /* like the official client's guard: a new ICE session after a backoff */
             p->ice_retry_s = p->ice_retry_s ? p->ice_retry_s * 2 : ICE_RETRY_MIN_S;
@@ -1446,8 +1448,16 @@ static void apply_sync(const uint8_t *pt, size_t len)
                  nm->relay_urls, NBL_NM_RELAY_URL_CAP - 1);
     }
     if (nm->has_relay) {
-        /* only one relay connection: remote peers must be reachable through this relay */
-        nbl_relay_configure(nm->relay_url, nm->relay_payload, nm->relay_sig, C.pub_b64);
+        /* home relay candidates; relays of peers are opened as needed (peer_relay()) */
+        const char *urls[NBL_NM_RELAY_LIST];
+        int n = 0;
+        for (; n < nm->n_relay_list; n++) {
+            urls[n] = nm->relay_list[n];
+        }
+        if (!n) {
+            urls[n++] = nm->relay_url; /* no rels:// URL: logged and ignored by nbl_relay */
+        }
+        nbl_relay_configure(urls, n, nm->relay_payload, nm->relay_sig, C.pub_b64);
     }
     if (nm->has_signal) {
         sig_want(nm->signal_uri, nm->signal_protocol);
@@ -1518,6 +1528,39 @@ static int mgmt_start_sync(void)
 
 /* ============================== Periodic tick ============================== */
 
+/* The relay connection for a peer, decided as the official client does (worker_relay.go,
+ * preferredRelayServer): the peer whose public key compares greater stays on its own relay, the
+ * other one connects to it. -1: we have to use the peer's relay and cannot open it. */
+static int peer_relay(const peer_t *p, const char *home_inst)
+{
+    if (strcmp(C.pub_b64, p->key) > 0 || !strcmp(p->remote_relay, home_inst)) {
+        return NBL_RELAY_HOME;
+    }
+    return nbl_relay_open(p->remote_relay); /* also keeps it open */
+}
+
+static void update_relay(peer_t *p, const char *home_inst)
+{
+    int rc = peer_relay(p, home_inst);
+    if (rc < 0) {
+        if (!p->rconn_warned) {
+            ESP_LOGW(TAG, "Peer %.8s: cannot open its relay %s (no free connection, CONFIG_NBL_RELAY_CONNS)",
+                     p->key, p->remote_relay);
+            p->rconn_warned = true;
+        }
+        return;
+    }
+    p->rconn_warned = false;
+    if (rc != p->rconn) {
+        if (rc == NBL_RELAY_HOME) {
+            ESP_LOGI(TAG, "Peer %.8s: via our relay", p->key);
+        } else {
+            ESP_LOGI(TAG, "Peer %.8s: via its relay %s", p->key, p->remote_relay);
+        }
+        p->rconn = (int8_t)rc;
+    }
+}
+
 static void tick(void)
 {
     int64_t now = esp_timer_get_time();
@@ -1539,6 +1582,9 @@ static void tick(void)
         }
         p->up = nbl_wg_peer_up(p->wg_slot);
         up += p->up;
+        if (relay && p->remote_known && !p->idle) {
+            update_relay(p, inst); /* also while up: keeps a foreign relay open */
+        }
         if (p->up) {
             continue;
         }
@@ -1562,16 +1608,14 @@ static void tick(void)
                 p->offers++;
             }
         }
-        if (p->remote_known && relay && !p->wg_requested) {
-            if (strcmp(p->remote_relay, inst) != 0) {
-                ESP_LOGW(TAG, "Peer %.8s is on a different relay (%s), no common path", p->key, p->remote_relay);
-            }
+        if (p->remote_known && relay && !p->wg_requested && nbl_relay_conn_up(p->rconn)) {
             p->wg_requested = nbl_wg_connect(p->wg_slot) == ESP_OK; /* otherwise the next tick retries */
         }
     }
     C.st.peers_up = up;
     C.st.peers_direct = ice_poll(now);
     C.st.relay_up = relay;
+    C.st.relays = nbl_relay_count();
     if (C.acl_pending && nbl_acl_set(C.acl_pending, (size_t)C.acl_pending_n) == ESP_OK) {
         C.st.acl_rules = C.acl_pending_n;
         free(C.acl_pending);

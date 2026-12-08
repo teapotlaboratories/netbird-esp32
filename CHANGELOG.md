@@ -13,6 +13,10 @@ All notable changes to this project are documented here. The format follows
   (`CONFIG_NBL_WG_PORT`, 51820) shared with WireGuard. Falls back to the relay when the direct
   path goes quiet and retries later. `nbl_status_t.peers_direct` counts direct peers. Matches pion on the
   wire: `ufrag`/`cid` candidate extensions and the CANDIDATE-PAIR-ID STUN attribute.
+- Several relay servers (`CONFIG_NBL_RELAY_CONNS`, default 2): the home relay is the first of
+  management's relay URLs to accept a connection; a peer whose public key is greater keeps its
+  own relay, and the device connects to it (a foreign relay, closed when unused), as the official
+  client does. `nbl_status_t.relays` counts connected relay servers.
 - Routing peer and exit node (`CONFIG_NBL_ROUTING`): serves IPv4 network routes assigned to the
   device, filtered by the route access policies, with lwIP NAPT for masquerading routes.
 - Passive lazy connections: `GO_IDLE` from a peer drops the session and stops offers; an offer

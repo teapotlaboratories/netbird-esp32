@@ -131,6 +131,17 @@ menu "netbird-lite"
         help
             Measured peak use is about 6.3 KB (TLS handshake plus HTTP/2 buffers).
 
+    config NBL_RELAY_CONNS
+        int "Relay server connections"
+        default 2
+        range 1 8
+        help
+            The home relay plus relays of other peers. Of two peers on different relay servers,
+            the one with the lower public key connects to the other's relay, as the official
+            client does; with 1, such peers stay unreachable. Each extra connection is opened
+            only while needed and costs a task (NBL_RELAY_STACK) plus about 27 KB of buffers and
+            a TLS session.
+
     config NBL_RELAY_STACK
         int "Relay task stack size (bytes)"
         default 6144

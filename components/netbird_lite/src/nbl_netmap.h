@@ -38,6 +38,7 @@ bool nbl_pb_decode_str(pb_istream_t *s, const pb_field_t *f, void **arg);
 
 #define NBL_NM_URI_CAP 128           /* signal URI, including the NUL */
 #define NBL_NM_RELAY_URL_CAP 160     /* relay URL, as nbl_relay stores it */
+#define NBL_NM_RELAY_LIST 4          /* rels:// URLs kept as home relay candidates */
 #define NBL_NM_TOKEN_PAYLOAD_CAP 32  /* relay token payload (a Unix timestamp) */
 #define NBL_NM_TOKEN_SIG_CAP 96      /* relay token signature (base64 HMAC-SHA256: 44) */
 #define NBL_NM_KEY_CAP 45            /* base64 WireGuard key (44) */
@@ -74,6 +75,8 @@ typedef struct {
     char relay_url[NBL_NM_RELAY_URL_CAP]; /* the first rels:// URL, otherwise the first URL */
     char relay_payload[NBL_NM_TOKEN_PAYLOAD_CAP];
     char relay_sig[NBL_NM_TOKEN_SIG_CAP];
+    char relay_list[NBL_NM_RELAY_LIST][NBL_NM_RELAY_URL_CAP]; /* the rels:// URLs, in order */
+    int n_relay_list;
     int relay_urls;         /* relay URLs in the message */
     int relay_urls_too_long;
     bool config_too_long;   /* the signal URI or a relay token part did not fit and was ignored */

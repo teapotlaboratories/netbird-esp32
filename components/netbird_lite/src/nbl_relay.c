@@ -4,6 +4,9 @@
 #include "nbl_relaymsg.h"
 #include "nbl_ws.h"
 
+#include <errno.h>
+#include <fcntl.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/select.h>
@@ -18,6 +21,8 @@
 #include "freertos/queue.h"
 #include "freertos/semphr.h"
 #include "freertos/task.h"
+#include "lwip/netdb.h"
+#include "lwip/sockets.h"
 #include "mbedtls/sha1.h"
 #include "sdkconfig.h"
 #if CONFIG_VFS_SUPPORT_SELECT /* not available with CONFIG_LWIP_USE_ONLY_LWIP_SELECT */
@@ -26,10 +31,17 @@
 
 static const char *TAG = "nbl_relay";
 
+#ifdef CONFIG_NBL_RELAY_CONNS
+#define NCONN CONFIG_NBL_RELAY_CONNS
+#else
+#define NCONN 2
+#endif
+
 #define MAX_MSG NBL_R_MAX_MSG
 #define ACC_CAP (MAX_MSG + 64)
 #define WS_HDR_MAX 14 /* 2 + 8 (64-bit length) + 4 (mask) */
 #define HOST_CAP 128
+#define URL_CAP 160
 #define TXQ_DEPTH 24
 #define TX_BUDGET 16                   /* packets sent per loop pass before RX gets its turn */
 #define IO_TIMEOUT_US (10 * 1000000LL) /* handshake, auth response, one blocked write */
@@ -43,53 +55,88 @@ static const char *TAG = "nbl_relay";
 #define BACKOFF_MIN_MS 2000
 #define BACKOFF_MAX_MS 30000
 #define STABLE_SESSION_US (60 * 1000000LL)
+/* A foreign relay no peer asked for in this long is closed (upstream: unused for 5 s, checked
+ * every 60 s). */
+#define FOREIGN_IDLE_S 30
+/* Home relay race: the first candidate that accepts a TCP connection within this time wins
+ * (upstream ServerPicker: the first to complete the relay handshake). */
+#define PICK_TIMEOUT_MS 5000
 
-/* The counters are written by the relay task and (dropped) by the lwIP tcpip thread. */
-#define CNT_ADD(field, v) __atomic_fetch_add(&R.st.field, (uint32_t)(v), __ATOMIC_RELAXED)
+/* Counters, written by the relay tasks and (dropped) by the lwIP tcpip thread. */
+#define CNT_ADD(field, v) __atomic_fetch_add(&S.st.field, (uint32_t)(v), __ATOMIC_RELAXED)
+
+enum { C_FREE, C_RUN, C_ENDING }; /* foreign slot: unused / task running / task about to exit */
 
 struct txm {
     uint8_t *buf;
     uint16_t len;
 };
 
-static struct {
-    SemaphoreHandle_t mu;
-    char url[160], tok_payload[32], tok_sig[96], my_key[NBL_KEY_B64 + 1];
-    bool configured;
-    volatile bool reconfig; /* URL or key changed: the current session reconnects */
+typedef struct {
+    int idx;
+    volatile uint8_t state;
     volatile bool up;
-    char instance[160];
-    nbl_relay_rx_fn rx;
+    volatile bool close; /* foreign: end the task */
+    char url[URL_CAP];   /* foreign: the instance URL to connect to; home: the URL in use */
+    char instance[URL_CAP];
+    volatile uint32_t wanted_s; /* foreign: uptime in s of the last nbl_relay_open() for it (32 bits: no torn reads) */
+    /* Kept for the lifetime of the program once created: senders may still hold them. */
     QueueHandle_t txq;
-    volatile bool stop;
-    volatile int efd; /* eventfd that wakes the relay task; -1: none, TX is polled */
-    nbl_relay_stats_t st;
-    /* Connection state, owned by the relay task */
+    volatile int efd;    /* eventfd that wakes the task; -1: none, TX is polled */
+    /* Owned by the connection's task */
     esp_tls_t *tls;
     int fd;
-    uint8_t *acc;           /* received bytes; acc[acc_off..acc_len) are not parsed yet */
+    uint8_t *acc;        /* received bytes; acc[acc_off..acc_len) are not parsed yet */
     size_t acc_len, acc_off;
-    int64_t last_rx;        /* time of the last received frame */
-} R = {.efd = -1, .fd = -1};
+    int64_t last_rx;     /* time of the last received frame */
+    uint8_t *msg;        /* reassembled message */
+    size_t msg_len;
+    nbl_ws_t ws;
+    uint8_t *frame;      /* outgoing WebSocket frame */
+} conn_t;
 
-static uint8_t msg_buf[MAX_MSG + 32]; /* reassembled message */
-static size_t msg_len;
-static nbl_ws_t ws;
-static uint8_t tx_frame[WS_HDR_MAX + MAX_MSG]; /* only the relay task sends */
+static struct {
+    SemaphoreHandle_t mu;
+    char urls[NBL_RELAY_URL_MAX][URL_CAP];
+    int n_urls;
+    char tok_payload[32], tok_sig[96], my_key[NBL_KEY_B64 + 1];
+    bool configured;
+    volatile bool reconfig; /* home URLs or key changed: the home session reconnects */
+    volatile bool stop;
+    bool efd_ok;            /* the eventfd VFS is registered */
+    nbl_relay_rx_fn rx;
+    nbl_relay_stats_t st;
+    conn_t c[NCONN];
+} S;
+
+static uint32_t now_s(void)
+{
+    return (uint32_t)(esp_timer_get_time() / 1000000);
+}
+
+static bool idle(const conn_t *c)
+{
+    return c->idx != NBL_RELAY_HOME && now_s() - c->wanted_s > FOREIGN_IDLE_S;
+}
+
+static bool ending(const conn_t *c)
+{
+    return S.stop || c->close || (c->idx == NBL_RELAY_HOME && S.reconfig);
+}
 
 /* ---------------- Raw I/O ---------------- */
 
 /* On WANT_READ/WANT_WRITE mbedTLS must be called again with the same data. Gives up after
- * IO_TIMEOUT_US or when the relay is being stopped. */
-static int tls_write_all(const uint8_t *d, size_t n)
+ * IO_TIMEOUT_US or when the connection is being stopped. */
+static int tls_write_all(conn_t *c, const uint8_t *d, size_t n)
 {
     int64_t end = esp_timer_get_time() + IO_TIMEOUT_US;
     size_t off = 0;
     while (off < n) {
-        ssize_t w = esp_tls_conn_write(R.tls, d + off, n - off);
+        ssize_t w = esp_tls_conn_write(c->tls, d + off, n - off);
         if (w > 0) {
             off += (size_t)w;
-        } else if ((w == ESP_TLS_ERR_SSL_WANT_READ || w == ESP_TLS_ERR_SSL_WANT_WRITE) && !R.stop &&
+        } else if ((w == ESP_TLS_ERR_SSL_WANT_READ || w == ESP_TLS_ERR_SSL_WANT_WRITE) && !S.stop &&
                    esp_timer_get_time() < end) {
             vTaskDelay(1);
         } else {
@@ -99,29 +146,29 @@ static int tls_write_all(const uint8_t *d, size_t n)
     return 0;
 }
 
-/* Reads into R.acc after dropping the bytes already parsed. Returns 0 = nothing read (timeout
+/* Reads into c->acc after dropping the bytes already parsed. Returns 0 = nothing read (timeout
  * or wake-up through the eventfd), >0 = bytes read, <0 = error/EOF. select() is skipped while
  * mbedTLS still holds decrypted bytes, which the socket would not report as readable. */
-static int fill(int timeout_ms)
+static int fill(conn_t *c, int timeout_ms)
 {
-    if (R.acc_off) {
-        memmove(R.acc, R.acc + R.acc_off, R.acc_len - R.acc_off);
-        R.acc_len -= R.acc_off;
-        R.acc_off = 0;
+    if (c->acc_off) {
+        memmove(c->acc, c->acc + c->acc_off, c->acc_len - c->acc_off);
+        c->acc_len -= c->acc_off;
+        c->acc_off = 0;
     }
-    if (R.acc_len >= ACC_CAP) {
+    if (c->acc_len >= ACC_CAP) {
         return -1;
     }
-    if (esp_tls_get_bytes_avail(R.tls) <= 0) {
-        int efd = R.efd;
+    if (esp_tls_get_bytes_avail(c->tls) <= 0) {
+        int efd = c->efd;
         fd_set rf;
         FD_ZERO(&rf);
-        FD_SET(R.fd, &rf);
+        FD_SET(c->fd, &rf);
         if (efd >= 0) {
             FD_SET(efd, &rf);
         }
         struct timeval tv = {.tv_sec = timeout_ms / 1000, .tv_usec = (timeout_ms % 1000) * 1000};
-        int r = select((efd > R.fd ? efd : R.fd) + 1, &rf, NULL, NULL, &tv);
+        int r = select((efd > c->fd ? efd : c->fd) + 1, &rf, NULL, NULL, &tv);
         if (r < 0) {
             return -1;
         }
@@ -129,63 +176,63 @@ static int fill(int timeout_ms)
             uint64_t v;
             (void)read(efd, &v, sizeof(v)); /* reset the counter; the caller drains the TX queue */
         }
-        if (r == 0 || !FD_ISSET(R.fd, &rf)) {
+        if (r == 0 || !FD_ISSET(c->fd, &rf)) {
             return 0;
         }
     }
-    int n = esp_tls_conn_read(R.tls, R.acc + R.acc_len, ACC_CAP - R.acc_len);
+    int n = esp_tls_conn_read(c->tls, c->acc + c->acc_len, ACC_CAP - c->acc_len);
     if (n == ESP_TLS_ERR_SSL_WANT_READ || n == ESP_TLS_ERR_SSL_WANT_WRITE) {
         return 0;
     }
     if (n <= 0) {
         return -1;
     }
-    R.acc_len += (size_t)n;
+    c->acc_len += (size_t)n;
     return n;
 }
 
 /* ---------------- WebSocket (RFC 6455, client side only) ---------------- */
 
-static int ws_send(uint8_t opcode, const uint8_t *p, size_t n)
+static int ws_send(conn_t *c, uint8_t opcode, const uint8_t *p, size_t n)
 {
     uint8_t mask[4];
     nbl_random(mask, sizeof(mask));
-    int fl = nbl_ws_build(opcode, p, n, mask, tx_frame, sizeof(tx_frame));
-    return fl < 0 ? -1 : tls_write_all(tx_frame, (size_t)fl);
+    int fl = nbl_ws_build(opcode, p, n, mask, c->frame, WS_HDR_MAX + MAX_MSG);
+    return fl < 0 ? -1 : tls_write_all(c, c->frame, (size_t)fl);
 }
 
-/* Returns 1 for a complete message (msg_buf/msg_len), 0 = more data needed, <0 = closed/error.
+/* Returns 1 for a complete message (c->msg/msg_len), 0 = more data needed, <0 = closed/error.
  * Iterative: PONGs and fragments are skipped inside nbl_ws_poll(), PINGs are answered here. */
-static int ws_next(void)
+static int ws_next(conn_t *c)
 {
     for (;;) {
         nbl_ws_event_t ev;
         size_t used;
-        int r = nbl_ws_poll(&ws, R.acc + R.acc_off, R.acc_len - R.acc_off, &used, &ev);
+        int r = nbl_ws_poll(&c->ws, c->acc + c->acc_off, c->acc_len - c->acc_off, &used, &ev);
         if (used) {
-            R.acc_off += used;
-            R.last_rx = esp_timer_get_time();
+            c->acc_off += used;
+            c->last_rx = esp_timer_get_time();
         }
         if (r <= 0) {
             return r;
         }
         if (ev.type == NBL_WS_DATA) {
-            msg_len = ev.len;
+            c->msg_len = ev.len;
             return 1;
         }
         if (ev.type == NBL_WS_CLOSE) {
             /* Answer with a Close frame that echoes the status code (RFC 6455 5.5.1). */
-            ws_send(NBL_WS_OP_CLOSE, ev.data, ev.len >= 2 ? 2 : 0);
+            ws_send(c, NBL_WS_OP_CLOSE, ev.data, ev.len >= 2 ? 2 : 0);
             return -1;
         }
-        /* PING: ev.data points into R.acc, which only fill() moves, so it is still intact. */
-        if (ws_send(NBL_WS_OP_PONG, ev.data, ev.len) < 0) {
+        /* PING: ev.data points into c->acc, which only fill() moves, so it is still intact. */
+        if (ws_send(c, NBL_WS_OP_PONG, ev.data, ev.len) < 0) {
             return -1;
         }
     }
 }
 
-static int ws_handshake(const char *host, int port)
+static int ws_handshake(conn_t *c, const char *host, int port)
 {
     uint8_t rnd[16];
     char key[32];
@@ -196,7 +243,7 @@ static int ws_handshake(const char *host, int port)
                      "GET /relay HTTP/1.1\r\nHost: %s:%d\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n"
                      "Sec-WebSocket-Key: %s\r\nSec-WebSocket-Version: 13\r\nUser-Agent: netbird-lite/" NETBIRD_LITE_VERSION "\r\n\r\n",
                      host, port, key);
-    if (n < 0 || n >= (int)sizeof(req) || tls_write_all((const uint8_t *)req, (size_t)n) < 0) {
+    if (n < 0 || n >= (int)sizeof(req) || tls_write_all(c, (const uint8_t *)req, (size_t)n) < 0) {
         return -1;
     }
     /* Expected Sec-WebSocket-Accept: base64(SHA-1(key + GUID)) */
@@ -208,71 +255,149 @@ static int ws_handshake(const char *host, int port)
     nbl_b64_enc(sha, sizeof(sha), accept, sizeof(accept));
 
     int64_t end = esp_timer_get_time() + IO_TIMEOUT_US;
-    while (esp_timer_get_time() < end && !R.stop && !R.reconfig) {
-        int r = nbl_ws_handshake_response((const char *)R.acc, R.acc_len, accept);
+    while (esp_timer_get_time() < end && !ending(c)) {
+        int r = nbl_ws_handshake_response((const char *)c->acc, c->acc_len, accept);
         if (r > 0) {
-            R.acc_off = (size_t)r; /* frames may follow the header block */
+            c->acc_off = (size_t)r; /* frames may follow the header block */
             return 0;
         }
         if (r < 0) {
             int sl = 0;
-            while (sl < 60 && (size_t)sl < R.acc_len && R.acc[sl] != '\r') {
+            while (sl < 60 && (size_t)sl < c->acc_len && c->acc[sl] != '\r') {
                 sl++;
             }
-            ESP_LOGE(TAG, "WebSocket upgrade rejected (status line: %.*s)", sl, (const char *)R.acc);
+            ESP_LOGE(TAG, "WebSocket upgrade rejected (status line: %.*s)", sl, (const char *)c->acc);
             return -1;
         }
-        if (fill(500) < 0) {
+        if (fill(c, 500) < 0) {
             return -1;
         }
     }
     return -1;
 }
 
+/* ---------------- Home relay race ---------------- */
+
+/* Index of the candidate that accepts a TCP connection first, or -1 if none does in time. Only
+ * TCP: the winner then gets a fresh TLS connection (esp_tls cannot adopt a socket). */
+static int pick_home(char urls[][URL_CAP], int n)
+{
+    int fd[NBL_RELAY_URL_MAX];
+    int maxfd = -1, open = 0, win = -1;
+    int64_t t0 = esp_timer_get_time();
+    for (int i = 0; i < n; i++) {
+        fd[i] = -1;
+        char host[HOST_CAP], port_s[8];
+        uint16_t port;
+        if (nbl_relay_parse_url(urls[i], host, sizeof(host), &port) < 0) {
+            continue;
+        }
+        snprintf(port_s, sizeof(port_s), "%u", port);
+        struct addrinfo hints = {.ai_family = AF_INET, .ai_socktype = SOCK_STREAM}, *res = NULL;
+        if (getaddrinfo(host, port_s, &hints, &res) != 0 || !res) {
+            ESP_LOGW(TAG, "relay %s: name lookup failed", host);
+            continue;
+        }
+        int s = socket(AF_INET, SOCK_STREAM, 0);
+        if (s >= 0) {
+            fcntl(s, F_SETFL, fcntl(s, F_GETFL, 0) | O_NONBLOCK);
+            if (connect(s, res->ai_addr, res->ai_addrlen) == 0 || errno == EINPROGRESS) {
+                fd[i] = s;
+                maxfd = s > maxfd ? s : maxfd;
+                open++;
+            } else {
+                close(s);
+            }
+        }
+        freeaddrinfo(res);
+    }
+    while (open && win < 0 && !S.stop && !S.reconfig) {
+        int left = PICK_TIMEOUT_MS - (int)((esp_timer_get_time() - t0) / 1000);
+        if (left <= 0) {
+            break;
+        }
+        fd_set wf;
+        FD_ZERO(&wf);
+        for (int i = 0; i < n; i++) {
+            if (fd[i] >= 0) {
+                FD_SET(fd[i], &wf);
+            }
+        }
+        struct timeval tv = {.tv_sec = left / 1000, .tv_usec = (left % 1000) * 1000};
+        if (select(maxfd + 1, NULL, &wf, NULL, &tv) <= 0) {
+            break;
+        }
+        for (int i = 0; i < n && win < 0; i++) {
+            if (fd[i] < 0 || !FD_ISSET(fd[i], &wf)) {
+                continue;
+            }
+            int err = 0;
+            socklen_t el = sizeof(err);
+            if (getsockopt(fd[i], SOL_SOCKET, SO_ERROR, &err, &el) == 0 && err == 0) {
+                win = i;
+            } else {
+                close(fd[i]);
+                fd[i] = -1;
+                open--;
+            }
+        }
+    }
+    for (int i = 0; i < n; i++) {
+        if (fd[i] >= 0) {
+            close(fd[i]);
+        }
+    }
+    if (win >= 0 && n > 1) {
+        ESP_LOGI(TAG, "home relay: %s answered first (%d ms)", urls[win],
+                 (int)((esp_timer_get_time() - t0) / 1000));
+    }
+    return win;
+}
+
 /* ---------------- Relay protocol ---------------- */
 
-static void free_txq(void)
+static void free_txq(conn_t *c)
 {
     struct txm m;
-    while (xQueueReceive(R.txq, &m, 0) == pdTRUE) {
+    while (xQueueReceive(c->txq, &m, 0) == pdTRUE) {
         free(m.buf);
         CNT_ADD(dropped, 1);
     }
 }
 
-/* One connection. Returns 0 if it ended because of nbl_relay_stop() or a configuration change
- * (reconnect at once), -1 otherwise. *up_us receives how long the session was up. */
-static int relay_session(int64_t *up_us)
+/* One connection to url. Returns 0 if it ended because the connection is being stopped or
+ * reconfigured (reconnect at once, or exit), -1 otherwise. *up_us receives how long it was up. */
+static int relay_session(conn_t *c, const char *url, int64_t *up_us)
 {
-    char url[sizeof(R.url)], payload[sizeof(R.tok_payload)], sig[sizeof(R.tok_sig)], key[sizeof(R.my_key)];
-    xSemaphoreTake(R.mu, portMAX_DELAY);
-    strlcpy(url, R.url, sizeof(url));
-    strlcpy(payload, R.tok_payload, sizeof(payload));
-    strlcpy(sig, R.tok_sig, sizeof(sig));
-    strlcpy(key, R.my_key, sizeof(key));
-    R.reconfig = false;
-    xSemaphoreGive(R.mu);
+    char payload[sizeof(S.tok_payload)], sig[sizeof(S.tok_sig)], key[sizeof(S.my_key)];
+    xSemaphoreTake(S.mu, portMAX_DELAY);
+    strlcpy(payload, S.tok_payload, sizeof(payload));
+    strlcpy(sig, S.tok_sig, sizeof(sig));
+    strlcpy(key, S.my_key, sizeof(key));
+    strlcpy(c->url, url, sizeof(c->url));
+    xSemaphoreGive(S.mu);
 
     *up_us = 0;
     int64_t up_at = 0;
     /* Fresh state for every connection: no fragment or byte of the previous one survives. */
-    nbl_ws_init(&ws, msg_buf, sizeof(msg_buf));
-    R.acc_len = 0;
-    R.acc_off = 0;
+    nbl_ws_init(&c->ws, c->msg, MAX_MSG + 32);
+    c->acc_len = 0;
+    c->acc_off = 0;
+    free_txq(c); /* packets queued for an earlier session or an earlier user of the slot */
 
     char host[HOST_CAP];
     uint16_t port;
     if (nbl_relay_parse_url(url, host, sizeof(host), &port) < 0) {
-        goto out; /* not reached: nbl_relay_configure() only stores valid URLs */
+        goto out; /* not reached: only valid URLs are stored */
     }
     esp_tls_cfg_t cfg = {.crt_bundle_attach = esp_crt_bundle_attach, .timeout_ms = 10000};
-    R.tls = esp_tls_init();
-    if (!R.tls || esp_tls_conn_new_sync(host, strlen(host), port, &cfg, R.tls) != 1 ||
-        esp_tls_get_conn_sockfd(R.tls, &R.fd) != ESP_OK) {
+    c->tls = esp_tls_init();
+    if (!c->tls || esp_tls_conn_new_sync(host, strlen(host), port, &cfg, c->tls) != 1 ||
+        esp_tls_get_conn_sockfd(c->tls, &c->fd) != ESP_OK) {
         ESP_LOGW(TAG, "TLS connection to %s:%d failed", host, port);
         goto out;
     }
-    if (ws_handshake(host, port) < 0) {
+    if (ws_handshake(c, host, port) < 0) {
         goto out;
     }
 
@@ -286,15 +411,15 @@ static int relay_session(int64_t *up_us)
     nbl_relay_id(key, peer_id);
     uint8_t auth[2 + 4 + NBL_RELAY_ID_LEN + 1 + 32 + 64];
     int a = nbl_relay_build_auth(auth, sizeof(auth), peer_id, sigbin, payload);
-    if (a < 0 || ws_send(NBL_WS_OP_BINARY, auth, (size_t)a) < 0) {
+    if (a < 0 || ws_send(c, NBL_WS_OP_BINARY, auth, (size_t)a) < 0) {
         goto out;
     }
 
     /* Wait for the auth response. On auth failure the server closes without a response. */
     int64_t end = esp_timer_get_time() + IO_TIMEOUT_US;
     for (;;) {
-        int r = ws_next();
-        if (r < 0 || R.stop || R.reconfig) {
+        int r = ws_next(c);
+        if (r < 0 || ending(c)) {
             goto out;
         }
         if (r == 1) {
@@ -304,36 +429,40 @@ static int relay_session(int64_t *up_us)
             ESP_LOGE(TAG, "auth timed out");
             goto out;
         }
-        if (fill(200) < 0) {
+        if (fill(c, 200) < 0) {
             goto out;
         }
     }
     nbl_relay_msg_t rm;
-    if (nbl_relay_parse(msg_buf, msg_len, &rm) != 0 || rm.type != NBL_R_AUTH_RESP) {
-        ESP_LOGE(TAG, "auth rejected or unexpected response (type %u)", msg_len > 1 ? msg_buf[1] : 0);
+    if (nbl_relay_parse(c->msg, c->msg_len, &rm) != 0 || rm.type != NBL_R_AUTH_RESP) {
+        ESP_LOGE(TAG, "auth rejected or unexpected response (type %u)", c->msg_len > 1 ? c->msg[1] : 0);
         goto out;
     }
-    size_t il = rm.payload_len < sizeof(R.instance) - 1 ? rm.payload_len : sizeof(R.instance) - 1;
-    xSemaphoreTake(R.mu, portMAX_DELAY);
-    memcpy(R.instance, rm.payload, il);
-    R.instance[il] = 0;
-    xSemaphoreGive(R.mu);
-    ESP_LOGI(TAG, "relay connected, instance %s", R.instance);
-    up_at = R.last_rx = esp_timer_get_time();
-    R.up = true;
+    size_t il = rm.payload_len < sizeof(c->instance) - 1 ? rm.payload_len : sizeof(c->instance) - 1;
+    xSemaphoreTake(S.mu, portMAX_DELAY);
+    memcpy(c->instance, rm.payload, il);
+    c->instance[il] = 0;
+    xSemaphoreGive(S.mu);
+    ESP_LOGI(TAG, "%s relay connected, instance %s", c->idx == NBL_RELAY_HOME ? "home" : "foreign", c->instance);
+    up_at = c->last_rx = esp_timer_get_time();
+    c->up = true;
 
     /* Connected: main loop */
     for (;;) {
-        if (R.stop || R.reconfig) {
+        if (idle(c)) {
+            ESP_LOGI(TAG, "foreign relay %s no longer used, closing", c->instance);
+            c->close = true;
+        }
+        if (ending(c)) {
             /* Graceful end: tell the server, as the upstream client does (writeCloseMsg). */
             static const uint8_t bye[2] = {NBL_R_PROTO, NBL_R_CLOSE};
-            ws_send(NBL_WS_OP_BINARY, bye, sizeof(bye));
+            ws_send(c, NBL_WS_OP_BINARY, bye, sizeof(bye));
             break;
         }
         /* TX */
         struct txm m;
-        for (int budget = TX_BUDGET; budget > 0 && xQueueReceive(R.txq, &m, 0) == pdTRUE; budget--) {
-            int w = ws_send(NBL_WS_OP_BINARY, m.buf, m.len);
+        for (int budget = TX_BUDGET; budget > 0 && xQueueReceive(c->txq, &m, 0) == pdTRUE; budget--) {
+            int w = ws_send(c, NBL_WS_OP_BINARY, m.buf, m.len);
             free(m.buf);
             if (w < 0) {
                 CNT_ADD(dropped, 1);
@@ -344,116 +473,203 @@ static int relay_session(int64_t *up_us)
         }
         /* RX */
         int r;
-        while ((r = ws_next()) == 1) {
-            if (nbl_relay_parse(msg_buf, msg_len, &rm) != 0) {
+        while ((r = ws_next(c)) == 1) {
+            if (nbl_relay_parse(c->msg, c->msg_len, &rm) != 0) {
                 CNT_ADD(dropped, 1); /* unknown or client-only type, oversize transport payload */
             } else if (rm.type == NBL_R_TRANSPORT) {
                 CNT_ADD(rx_pkts, 1);
-                CNT_ADD(rx_bytes, msg_len);
-                if (R.rx) {
-                    R.rx(rm.id, rm.payload, rm.payload_len);
+                CNT_ADD(rx_bytes, c->msg_len);
+                if (S.rx) {
+                    S.rx(rm.id, rm.payload, rm.payload_len);
                 }
             } else if (rm.type == NBL_R_HEALTH) {
                 /* Echo the health check; the server drops peers that do not answer. */
                 static const uint8_t hc[2] = {NBL_R_PROTO, NBL_R_HEALTH};
-                if (ws_send(NBL_WS_OP_BINARY, hc, sizeof(hc)) < 0) {
+                if (ws_send(c, NBL_WS_OP_BINARY, hc, sizeof(hc)) < 0) {
                     goto out;
                 }
             } else if (rm.type == NBL_R_CLOSE) {
-                ESP_LOGW(TAG, "relay server is closing the connection");
+                ESP_LOGW(TAG, "relay server %s is closing the connection", c->instance);
                 goto out;
             }
         }
         if (r < 0) {
             goto out;
         }
-        if (esp_timer_get_time() - R.last_rx > RX_SILENCE_S * 1000000LL) {
-            ESP_LOGW(TAG, "nothing received from the relay for %d s, reconnecting", RX_SILENCE_S);
+        if (esp_timer_get_time() - c->last_rx > RX_SILENCE_S * 1000000LL) {
+            ESP_LOGW(TAG, "nothing received from relay %s for %d s, reconnecting", c->instance, RX_SILENCE_S);
             goto out;
         }
         /* Sleep until data arrives or nbl_relay_send() wakes us, but not while TX is pending. */
-        int wait_ms = uxQueueMessagesWaiting(R.txq) ? 0 : R.efd >= 0 ? 1000 : 10;
-        if (fill(wait_ms) < 0) {
+        int wait_ms = uxQueueMessagesWaiting(c->txq) ? 0 : c->efd >= 0 ? 1000 : 10;
+        if (fill(c, wait_ms) < 0) {
             goto out;
         }
     }
 out:
-    if (R.up) {
+    if (c->up) {
         *up_us = esp_timer_get_time() - up_at;
     }
-    R.up = false;
-    xSemaphoreTake(R.mu, portMAX_DELAY);
-    R.instance[0] = 0;
-    xSemaphoreGive(R.mu);
-    if (R.tls) {
-        esp_tls_conn_destroy(R.tls);
-        R.tls = NULL;
+    c->up = false;
+    xSemaphoreTake(S.mu, portMAX_DELAY);
+    c->instance[0] = 0;
+    xSemaphoreGive(S.mu);
+    if (c->tls) {
+        esp_tls_conn_destroy(c->tls);
+        c->tls = NULL;
     }
-    R.fd = -1;
-    free_txq();
-    return R.stop || R.reconfig ? 0 : -1;
+    c->fd = -1;
+    free_txq(c);
+    return ending(c) ? 0 : -1;
 }
 
-/* The eventfd lets nbl_relay_send() wake the relay task out of select() at once. Without it
- * (no VFS select support, registration failed) the task polls the TX queue every 10 ms. It is
- * never closed: other threads may still write to it. */
-static void efd_open(void)
+/* The eventfd lets nbl_relay_send() wake a relay task out of select() at once. Without it (no VFS
+ * select support, registration failed, no eventfd left) the task polls its TX queue every 10 ms.
+ * It is never closed: other threads may still write to it. */
+static void efd_register(void)
 {
 #if CONFIG_VFS_SUPPORT_SELECT
     esp_vfs_eventfd_config_t cfg = ESP_VFS_EVENTD_CONFIG_DEFAULT();
+    if (cfg.max_fds < NCONN + 3) {
+        cfg.max_fds = NCONN + 3;
+    }
     esp_err_t e = esp_vfs_eventfd_register(&cfg);
     /* ESP_ERR_INVALID_STATE: the application has registered the eventfd VFS already */
-    if (e == ESP_OK || e == ESP_ERR_INVALID_STATE) {
-        R.efd = eventfd(0, 0);
+    S.efd_ok = e == ESP_OK || e == ESP_ERR_INVALID_STATE;
+#endif
+}
+
+static void efd_open(conn_t *c)
+{
+#if CONFIG_VFS_SUPPORT_SELECT
+    if (c->efd < 0 && S.efd_ok) {
+        c->efd = eventfd(0, 0);
     }
 #endif
-    if (R.efd < 0) {
+    if (c->efd < 0) {
         ESP_LOGW(TAG, "no eventfd available, relay TX is polled every 10 ms");
     }
 }
 
-static void wake(void)
+static void wake(conn_t *c)
 {
-    int efd = R.efd;
+    int efd = c->efd;
     if (efd >= 0) {
         uint64_t one = 1;
         (void)write(efd, &one, sizeof(one));
     }
 }
 
-static void relay_task(void *arg)
+static bool alloc_bufs(conn_t *c)
 {
-    (void)arg;
-    efd_open();
+    c->acc = malloc(ACC_CAP);
+    c->msg = malloc(MAX_MSG + 32);
+    c->frame = malloc(WS_HDR_MAX + MAX_MSG);
+    return c->acc && c->msg && c->frame;
+}
+
+static void free_bufs(conn_t *c)
+{
+    free(c->acc);
+    free(c->msg);
+    free(c->frame);
+    c->acc = c->msg = c->frame = NULL;
+}
+
+/* Waits up to ms, returning early when the connection is being stopped or reconfigured. */
+static void backoff_wait(conn_t *c, int ms)
+{
+    for (int i = 0; i < ms / 100 && !ending(c); i++) {
+        vTaskDelay(pdMS_TO_TICKS(100));
+    }
+}
+
+static int next_backoff(int ms)
+{
+    return ms < BACKOFF_MAX_MS / 2 ? ms * 2 : BACKOFF_MAX_MS;
+}
+
+static int jitter(int ms)
+{
+    /* +-25 %, so that many devices do not reconnect in lockstep */
+    int w = ms - ms / 4 + (int)(esp_random() % (uint32_t)(ms / 2 + 1));
+    return w > BACKOFF_MAX_MS ? BACKOFF_MAX_MS : w;
+}
+
+static void home_task(void *arg)
+{
+    conn_t *c = arg;
+    efd_register();
+    efd_open(c);
     int backoff_ms = BACKOFF_MIN_MS;
-    while (!R.stop) {
-        xSemaphoreTake(R.mu, portMAX_DELAY);
-        bool ok = R.configured;
-        xSemaphoreGive(R.mu);
+    int rot = 0; /* candidate to use when the race finds none */
+    while (!S.stop) {
+        char urls[NBL_RELAY_URL_MAX][URL_CAP];
+        xSemaphoreTake(S.mu, portMAX_DELAY);
+        bool ok = S.configured;
+        int n = S.n_urls;
+        memcpy(urls, S.urls, sizeof(urls));
+        S.reconfig = false;
+        xSemaphoreGive(S.mu);
         if (!ok) {
             vTaskDelay(pdMS_TO_TICKS(300));
             continue;
         }
+        int pick = n > 1 ? pick_home(urls, n) : 0;
+        if (pick < 0) {
+            pick = rot++ % n;
+        }
         int64_t up_us;
-        if (relay_session(&up_us) == 0) {
+        if (relay_session(c, urls[pick], &up_us) == 0) {
             backoff_ms = BACKOFF_MIN_MS;
             continue; /* stopped, or reconfigured: reconnect at once */
         }
         if (up_us >= STABLE_SESSION_US) {
             backoff_ms = BACKOFF_MIN_MS;
         }
+        if (!up_us) {
+            rot = pick + 1; /* this one failed: without a race winner, try the next */
+        }
         CNT_ADD(reconnects, 1);
-        /* +-25 % jitter, so that many devices do not reconnect in lockstep */
-        int wait_ms = backoff_ms - backoff_ms / 4 + (int)(esp_random() % (uint32_t)(backoff_ms / 2 + 1));
-        if (wait_ms > BACKOFF_MAX_MS) {
-            wait_ms = BACKOFF_MAX_MS;
-        }
+        int wait_ms = jitter(backoff_ms);
         ESP_LOGW(TAG, "relay connection ended, retrying in %d ms", wait_ms);
-        for (int i = 0; i < wait_ms / 100 && !R.stop && !R.reconfig; i++) {
-            vTaskDelay(pdMS_TO_TICKS(100));
-        }
-        backoff_ms = backoff_ms < BACKOFF_MAX_MS / 2 ? backoff_ms * 2 : BACKOFF_MAX_MS;
+        backoff_wait(c, wait_ms);
+        backoff_ms = next_backoff(backoff_ms);
     }
+    vTaskDelete(NULL);
+}
+
+static void foreign_task(void *arg)
+{
+    conn_t *c = arg;
+    int backoff_ms = BACKOFF_MIN_MS;
+    char url[URL_CAP];
+    xSemaphoreTake(S.mu, portMAX_DELAY);
+    strlcpy(url, c->url, sizeof(url));
+    xSemaphoreGive(S.mu);
+    bool ok = alloc_bufs(c);
+    while (ok && !ending(c)) {
+        int64_t up_us;
+        if (relay_session(c, url, &up_us) == 0) {
+            break; /* stopped or idle */
+        }
+        if (up_us >= STABLE_SESSION_US) {
+            backoff_ms = BACKOFF_MIN_MS;
+        }
+        CNT_ADD(reconnects, 1);
+        int wait_ms = jitter(backoff_ms);
+        ESP_LOGW(TAG, "foreign relay %s: connection ended, retrying in %d ms", url, wait_ms);
+        backoff_wait(c, wait_ms);
+        backoff_ms = next_backoff(backoff_ms);
+        if (idle(c)) {
+            break; /* nobody needs it any more */
+        }
+    }
+    free_bufs(c);
+    xSemaphoreTake(S.mu, portMAX_DELAY);
+    c->url[0] = 0;
+    c->state = C_FREE; /* the slot may be reused as soon as the lock is released */
+    xSemaphoreGive(S.mu);
     vTaskDelete(NULL);
 }
 
@@ -461,71 +677,94 @@ static void relay_task(void *arg)
 
 esp_err_t nbl_relay_start(nbl_relay_rx_fn rx)
 {
-    if (R.mu) {
+    if (S.mu) {
         return ESP_ERR_INVALID_STATE; /* started before; there is no restart */
     }
-    R.rx = rx;
-    R.mu = xSemaphoreCreateMutex();
-    R.txq = xQueueCreate(TXQ_DEPTH, sizeof(struct txm));
-    R.acc = malloc(ACC_CAP);
-    if (R.mu && R.txq && R.acc &&
-        xTaskCreate(relay_task, "nbl_relay", CONFIG_NBL_RELAY_STACK, NULL, 5, NULL) == pdPASS) {
-        return ESP_OK;
+    for (int i = 0; i < NCONN; i++) {
+        S.c[i].idx = i;
+        S.c[i].efd = -1;
+        S.c[i].fd = -1;
     }
-    free(R.acc);
-    R.acc = NULL;
-    if (R.txq) {
-        vQueueDelete(R.txq);
-        R.txq = NULL;
+    conn_t *h = &S.c[NBL_RELAY_HOME];
+    S.rx = rx;
+    S.mu = xSemaphoreCreateMutex();
+    h->txq = xQueueCreate(TXQ_DEPTH, sizeof(struct txm));
+    if (S.mu && h->txq && alloc_bufs(h)) {
+        h->state = C_RUN;
+        if (xTaskCreate(home_task, "nbl_relay", CONFIG_NBL_RELAY_STACK, h, 5, NULL) == pdPASS) {
+            return ESP_OK;
+        }
     }
-    if (R.mu) {
-        vSemaphoreDelete(R.mu);
-        R.mu = NULL;
+    h->state = C_FREE;
+    free_bufs(h);
+    if (h->txq) {
+        vQueueDelete(h->txq);
+        h->txq = NULL;
+    }
+    if (S.mu) {
+        vSemaphoreDelete(S.mu);
+        S.mu = NULL;
     }
     return ESP_ERR_NO_MEM;
 }
 
 void nbl_relay_stop(void)
 {
-    R.stop = true;
-    wake();
+    S.stop = true;
+    for (int i = 0; i < NCONN; i++) {
+        wake(&S.c[i]);
+    }
 }
 
-void nbl_relay_configure(const char *url, const char *payload, const char *sig, const char *my_key)
+static bool url_ok(const char *url)
 {
     char host[HOST_CAP];
     uint16_t port;
-    if (strlen(url) >= sizeof(R.url) || strlen(payload) >= sizeof(R.tok_payload) ||
-        strlen(sig) >= sizeof(R.tok_sig) || strlen(my_key) >= sizeof(R.my_key) ||
-        nbl_relay_parse_url(url, host, sizeof(host), &port) < 0) {
-        ESP_LOGE(TAG, "relay configuration ignored: unsupported URL (rels://host[:port] only) or a value "
-                      "too long: %.80s", url);
+    return strlen(url) < URL_CAP && nbl_relay_parse_url(url, host, sizeof(host), &port) == 0;
+}
+
+void nbl_relay_configure(const char *const *urls, int n_urls, const char *payload, const char *sig,
+                         const char *my_key)
+{
+    char keep[NBL_RELAY_URL_MAX][URL_CAP] = {{0}};
+    int n = 0;
+    for (int i = 0; i < n_urls && n < NBL_RELAY_URL_MAX; i++) {
+        if (url_ok(urls[i])) {
+            strlcpy(keep[n++], urls[i], URL_CAP);
+        } else {
+            ESP_LOGW(TAG, "relay URL skipped: unsupported (rels://host[:port] only) or too long: %.80s", urls[i]);
+        }
+    }
+    if (!n || strlen(payload) >= sizeof(S.tok_payload) || strlen(sig) >= sizeof(S.tok_sig) ||
+        strlen(my_key) >= sizeof(S.my_key)) {
+        ESP_LOGE(TAG, "relay configuration ignored: no usable URL or a token part too long");
         return;
     }
-    if (!R.mu) {
+    if (!S.mu) {
         return;
     }
-    xSemaphoreTake(R.mu, portMAX_DELAY);
-    bool changed = strcmp(R.url, url) != 0 || strcmp(R.my_key, my_key) != 0;
-    strlcpy(R.url, url, sizeof(R.url));
-    strlcpy(R.tok_payload, payload, sizeof(R.tok_payload));
-    strlcpy(R.tok_sig, sig, sizeof(R.tok_sig));
-    strlcpy(R.my_key, my_key, sizeof(R.my_key));
-    /* A session that is up or still connecting reconnects with the new values; a backoff
-     * wait ends early. The session copies the configuration under R.mu. */
+    xSemaphoreTake(S.mu, portMAX_DELAY);
+    bool changed = n != S.n_urls || memcmp(keep, S.urls, sizeof(keep)) != 0 || strcmp(S.my_key, my_key) != 0;
+    memcpy(S.urls, keep, sizeof(keep));
+    S.n_urls = n;
+    strlcpy(S.tok_payload, payload, sizeof(S.tok_payload));
+    strlcpy(S.tok_sig, sig, sizeof(S.tok_sig));
+    strlcpy(S.my_key, my_key, sizeof(S.my_key));
+    /* A home session that is up or still connecting reconnects with the new values; a backoff
+     * wait ends early. Sessions copy the configuration under S.mu. */
     if (changed) {
-        R.reconfig = true;
+        S.reconfig = true;
     }
-    R.configured = true;
-    xSemaphoreGive(R.mu);
+    S.configured = true;
+    xSemaphoreGive(S.mu);
     if (changed) {
-        wake();
+        wake(&S.c[NBL_RELAY_HOME]);
     }
 }
 
 bool nbl_relay_up(void)
 {
-    return R.up;
+    return S.c[NBL_RELAY_HOME].up;
 }
 
 void nbl_relay_get_instance(char *out, size_t cap)
@@ -534,44 +773,103 @@ void nbl_relay_get_instance(char *out, size_t cap)
         return;
     }
     out[0] = 0;
-    if (!R.mu) {
+    if (!S.mu) {
         return;
     }
-    xSemaphoreTake(R.mu, portMAX_DELAY);
-    strlcpy(out, R.instance, cap);
-    xSemaphoreGive(R.mu);
+    xSemaphoreTake(S.mu, portMAX_DELAY);
+    strlcpy(out, S.c[NBL_RELAY_HOME].instance, cap);
+    xSemaphoreGive(S.mu);
 }
 
-const char *nbl_relay_instance(void)
+int nbl_relay_open(const char *url)
 {
-    static char copy[sizeof(R.instance)];
-    nbl_relay_get_instance(copy, sizeof(copy));
-    return copy;
+    if (!S.mu || S.stop || !url || !url[0]) {
+        return -1;
+    }
+    uint32_t now = now_s();
+    int r = -1;
+    xSemaphoreTake(S.mu, portMAX_DELAY);
+    conn_t *h = &S.c[NBL_RELAY_HOME];
+    if (h->instance[0] && !strcmp(h->instance, url)) {
+        r = NBL_RELAY_HOME;
+    }
+    for (int i = 1; r < 0 && i < NCONN; i++) {
+        conn_t *c = &S.c[i];
+        if (c->state == C_RUN && !c->close && !strcmp(c->url, url)) {
+            c->wanted_s = now;
+            r = i;
+        }
+    }
+    bool started = false;
+    for (int i = 1; r < 0 && i < NCONN && url_ok(url); i++) {
+        conn_t *c = &S.c[i];
+        if (c->state != C_FREE) {
+            continue;
+        }
+        if (!c->txq) {
+            c->txq = xQueueCreate(TXQ_DEPTH, sizeof(struct txm));
+        }
+        if (!c->txq) {
+            break;
+        }
+        efd_open(c);
+        strlcpy(c->url, url, sizeof(c->url));
+        c->wanted_s = now;
+        c->close = false;
+        c->state = C_RUN;
+        if (xTaskCreate(foreign_task, "nbl_relay_f", CONFIG_NBL_RELAY_STACK, c, 5, NULL) != pdPASS) {
+            c->state = C_FREE;
+            c->url[0] = 0;
+            break;
+        }
+        started = true;
+        r = i;
+    }
+    xSemaphoreGive(S.mu);
+    if (started) {
+        ESP_LOGI(TAG, "opening foreign relay %s", url);
+    }
+    return r;
 }
 
-int nbl_relay_send(const uint8_t dst_id[NBL_RELAY_ID_LEN], const uint8_t *wg, size_t len)
+bool nbl_relay_conn_up(int conn)
+{
+    return conn >= 0 && conn < NCONN && S.c[conn].up;
+}
+
+int nbl_relay_count(void)
+{
+    int n = 0;
+    for (int i = 0; i < NCONN; i++) {
+        n += S.c[i].up;
+    }
+    return n;
+}
+
+int nbl_relay_send(int conn, const uint8_t dst_id[NBL_RELAY_ID_LEN], const uint8_t *wg, size_t len)
 {
     struct txm m = {NULL, 0};
-    if (R.up && len <= MAX_MSG - 2 - NBL_RELAY_ID_LEN) {
+    conn_t *c = conn >= 0 && conn < NCONN ? &S.c[conn] : NULL;
+    if (c && c->up && len <= MAX_MSG - 2 - NBL_RELAY_ID_LEN) {
         m.len = (uint16_t)(2 + NBL_RELAY_ID_LEN + len);
         m.buf = malloc(m.len);
     }
     if (!m.buf || nbl_relay_build_transport(m.buf, m.len, dst_id, wg, len) < 0 ||
-        xQueueSend(R.txq, &m, 0) != pdTRUE) {
+        xQueueSend(c->txq, &m, 0) != pdTRUE) {
         free(m.buf);
         CNT_ADD(dropped, 1);
         return -1;
     }
-    wake();
+    wake(c);
     return 0;
 }
 
 void nbl_relay_stats(nbl_relay_stats_t *s)
 {
-    s->rx_pkts = __atomic_load_n(&R.st.rx_pkts, __ATOMIC_RELAXED);
-    s->tx_pkts = __atomic_load_n(&R.st.tx_pkts, __ATOMIC_RELAXED);
-    s->rx_bytes = __atomic_load_n(&R.st.rx_bytes, __ATOMIC_RELAXED);
-    s->tx_bytes = __atomic_load_n(&R.st.tx_bytes, __ATOMIC_RELAXED);
-    s->reconnects = __atomic_load_n(&R.st.reconnects, __ATOMIC_RELAXED);
-    s->dropped = __atomic_load_n(&R.st.dropped, __ATOMIC_RELAXED);
+    s->rx_pkts = __atomic_load_n(&S.st.rx_pkts, __ATOMIC_RELAXED);
+    s->tx_pkts = __atomic_load_n(&S.st.tx_pkts, __ATOMIC_RELAXED);
+    s->rx_bytes = __atomic_load_n(&S.st.rx_bytes, __ATOMIC_RELAXED);
+    s->tx_bytes = __atomic_load_n(&S.st.tx_bytes, __ATOMIC_RELAXED);
+    s->reconnects = __atomic_load_n(&S.st.reconnects, __ATOMIC_RELAXED);
+    s->dropped = __atomic_load_n(&S.st.dropped, __ATOMIC_RELAXED);
 }

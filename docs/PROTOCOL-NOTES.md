@@ -49,8 +49,16 @@ clock, so the control task waits for SNTP before it connects.
   recognises this and uses the relay only. With `CONFIG_NBL_DIRECT` it is `"ufrag:pwd"`, see
   [ICE](#ice-direct-connections) below.
 - `relayServerAddress` must be the **instance URL from the relay's auth response**.
-  Without it the remote peer never opens a relay path. Remote peers must be connected to
-  the same relay instance; netbird-lite keeps a single relay connection.
+  Without it the remote peer never opens a relay path.
+- **Relay selection** (`worker_relay.go`, `preferredRelayServer`): of two peers, the one whose
+  public key (Base64 text) compares greater stays on its own relay (the *controller*), the other
+  connects to the relay the controller announced, opening a second ("foreign") relay connection
+  if it differs from its home relay. Instances are compared as strings. The same relay token
+  works on every relay of the deployment. The home relay is the first of the URLs in
+  `RelayConfig.urls` to connect (`ServerPicker`); netbird-lite races TCP connections. A foreign
+  relay unused for a few seconds is closed (upstream checks every 60 s; netbird-lite after 30 s).
+- The relay server allows one connection per peer ID: a second login with the same key closes
+  the first. A client never connects twice to the same instance.
 - Offers can arrive before our relay connection is up. Answer them later, as soon as the
   relay is connected.
 
@@ -283,7 +291,7 @@ reference backend (`CONFIG_NBL_H2_NGHTTP2`).
 ## Open items
 
 1. More testing on real hardware: ESP32-S3, long-term runs, power saving, roaming.
-2. Remote peers on a different relay server (needs a second relay connection).
+2. Foreign relay connections are untested on hardware (needs a second relay server).
 3. Port-range rules (need a reported version >= 0.48.0, which also turns on lazy
    connections on remote peers; see the gate table).
 4. Many remote peers: a dynamic peer table, WireGuard peers activated only on demand.

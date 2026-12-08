@@ -14,3 +14,4 @@ CONFIG_SPIRAM_TRY_ALLOCATE_WIFI_LWIP=y
 # With PSRAM the WireGuard peer table fits easily: room for 32 remote peers (a routing peer needs
 # one per client).
 CONFIG_NBL_MAX_PEERS=32
+CONFIG_NBL_RELAY_CONNS=4

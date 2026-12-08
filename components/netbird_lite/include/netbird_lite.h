@@ -13,8 +13,9 @@
 // to the IPv4 network routes management assigns to it, including 0.0.0.0/0 (exit node), filtered
 // by the route access policies and NATed to the device's own address if the route masquerades.
 //
-// Relay: one relay connection, to the first rels:// URL that management announces. Remote peers
-// must be connected to the same relay instance; there is no second relay connection.
+// Relay: the home relay is the first of management's rels:// URLs to accept a connection. Of two
+// peers on different relay servers, the one with the lower public key connects to the other's
+// relay, as the official client does (CONFIG_NBL_RELAY_CONNS connections at most).
 //
 // Version: the device reports NetBird version 0.85.0 with the netbird-lite release as build
 // metadata ("0.85.0+netbird-lite.0.3.0"), so it receives port-range rules and no longer holds the
@@ -69,7 +70,8 @@ typedef struct {
     char pubkey[48];       /* WireGuard public key (base64), as shown in the dashboard */
     char ip[20];           /* NetBird address "a.b.c.d/p", empty until the first sync */
     char last_error[96];
-    bool signal_up, relay_up;
+    bool signal_up, relay_up; /* relay_up: the home relay (the one announced to peers) */
+    int relays;            /* connected relay servers: home plus those of peers (CONFIG_NBL_RELAY_CONNS) */
     int peers;             /* remote peers in the network map (at most CONFIG_NBL_MAX_PEERS) */
     int peers_up;          /* of those, peers with a valid WireGuard keypair */
     int peers_direct;      /* of those, peers on a direct path (CONFIG_NBL_DIRECT), not the relay */

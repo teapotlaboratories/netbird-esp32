@@ -486,6 +486,8 @@ static void test_config(void)
     CHECK(g_nm.has_signal && !strcmp(g_nm.signal_uri, "https://signal.example.com:443") && g_nm.signal_protocol == 3);
     CHECK(g_nm.has_relay && !strcmp(g_nm.relay_url, "rels://relay-1.example.com:443"));
     CHECK(g_nm.relay_urls == 4 && g_nm.relay_urls_too_long == 1);
+    CHECK(g_nm.n_relay_list == 2 && !strcmp(g_nm.relay_list[0], "rels://relay-1.example.com:443") &&
+          !strcmp(g_nm.relay_list[1], "rels://relay-2.example.com:443"));
     CHECK(!strcmp(g_nm.relay_payload, "1760000000") && g_nm.relay_sig[0] && !g_nm.config_too_long);
     CHECK(g_nm.has_map && g_nm.n_peers == 1 && g_nm.n_rules == 1);
     CHECK(g_nm.has_config && !strcmp(g_nm.stun_uri, "stun:stun.example.com:3478"));

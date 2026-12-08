@@ -55,12 +55,12 @@ static esp_err_t status_get(httpd_req_t *req)
     nbl_get_status(&st);
     char buf[760];
     snprintf(buf, sizeof(buf),
-             "{\"state\":%d,\"ip\":\"%s\",\"pubkey\":\"%s\",\"signal\":%d,\"relay\":%d,\"peers\":%d,\"peers_up\":%d,\"peers_direct\":%d,"
+             "{\"state\":%d,\"ip\":\"%s\",\"pubkey\":\"%s\",\"signal\":%d,\"relay\":%d,\"relays\":%d,\"peers\":%d,\"peers_up\":%d,\"peers_direct\":%d,"
              "\"rules\":%d,\"relay_rx\":%u,\"relay_tx\":%u,\"relay_dropped\":%u,\"relay_reconnects\":%u,"
              "\"acl_pass\":%u,\"acl_drop\":%u,\"routes\":%d,\"route_rules\":%d,\"fwd_pass\":%u,"
              "\"heap\":%u,\"heap_min\":%u,\"heap_largest\":%u,"
              "\"stack_ctrl\":%u,\"stack_relay\":%u,\"stack_tcpip\":%u,\"stack_main\":%u}\n",
-             st.state, st.ip, st.pubkey, st.signal_up, st.relay_up, st.peers, st.peers_up, st.peers_direct, st.acl_rules,
+             st.state, st.ip, st.pubkey, st.signal_up, st.relay_up, st.relays, st.peers, st.peers_up, st.peers_direct, st.acl_rules,
              (unsigned)st.relay_rx, (unsigned)st.relay_tx, (unsigned)st.relay_dropped, (unsigned)st.relay_reconnects,
              (unsigned)st.acl_pass, (unsigned)st.acl_drop, st.routes, st.route_rules, (unsigned)st.fwd_pass,
              (unsigned)esp_get_free_heap_size(),
@@ -249,8 +249,8 @@ void app_main(void)
     for (;;) {
         nbl_status_t st;
         nbl_get_status(&st);
-        ESP_LOGI(TAG, "state=%d ip=%s signal=%d relay=%d peers=%d/%d direct=%d rx=%u tx=%u acl=%u/%u heap=%u min=%u err='%s'", st.state,
-                 st.ip, st.signal_up, st.relay_up, st.peers_up, st.peers, st.peers_direct, (unsigned)st.relay_rx, (unsigned)st.relay_tx,
+        ESP_LOGI(TAG, "state=%d ip=%s signal=%d relay=%d/%d peers=%d/%d direct=%d rx=%u tx=%u acl=%u/%u heap=%u min=%u err='%s'", st.state,
+                 st.ip, st.signal_up, st.relay_up, st.relays, st.peers_up, st.peers, st.peers_direct, (unsigned)st.relay_rx, (unsigned)st.relay_tx,
                  (unsigned)st.acl_pass, (unsigned)st.acl_drop, (unsigned)esp_get_free_heap_size(),
                  (unsigned)esp_get_minimum_free_heap_size(), st.last_error);
         vTaskDelay(pdMS_TO_TICKS(10000));
