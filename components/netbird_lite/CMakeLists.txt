@@ -7,6 +7,7 @@ idf_component_register(
         "src/nbl_crypto.c"
         "src/nbl_dns.c"
         "src/nbl_dns_esp.c"
+        "src/nbl_events.c"
         "src/nbl_fwd.c"
         "src/nbl_grpc.c"
         "src/nbl_ice.c"

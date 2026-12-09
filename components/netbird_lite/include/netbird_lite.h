@@ -141,6 +141,69 @@ esp_err_t nbl_dns_lookup(const char *name, uint32_t *ip4);
  *  setup key). Call it before nbl_start(): a running client keeps its key until the next reboot. */
 void nbl_forget(void);
 
+/* ------------------------------ events ------------------------------ */
+
+/* Events as the official client publishes them (SystemEvent: severity, category, message, user
+ * message, metadata), plus the connection changes a device without a UI wants to see. The last
+ * NBL_EVENT_HISTORY are kept (nbl_get_events()); a callback gets each one as it happens. */
+
+typedef enum {
+    NBL_EV_INFO = 0,
+    NBL_EV_WARNING,
+    NBL_EV_ERROR,
+    NBL_EV_CRITICAL,
+} nbl_ev_severity_t;
+
+typedef enum {
+    NBL_EV_NETWORK = 0,
+    NBL_EV_DNS,
+    NBL_EV_AUTHENTICATION,
+    NBL_EV_CONNECTIVITY,
+    NBL_EV_SYSTEM,
+} nbl_ev_category_t;
+
+typedef enum {
+    NBL_EVT_CONNECTED = 0,      /* CONNECTIVITY INFO: logged in, first network map of a session */
+    NBL_EVT_DISCONNECTED,       /* CONNECTIVITY WARNING: the session with management ended (meta: error) */
+    NBL_EVT_LOGIN_REJECTED,     /* AUTHENTICATION ERROR: state NBL_FATAL (meta: error) */
+    NBL_EVT_SSO_REQUIRED,       /* AUTHENTICATION WARNING: a person has to confirm a code (meta: url, code) */
+    NBL_EVT_SIGNAL_UP,          /* CONNECTIVITY INFO: signal stream registered */
+    NBL_EVT_SIGNAL_DOWN,        /* CONNECTIVITY WARNING */
+    NBL_EVT_RELAY_UP,           /* CONNECTIVITY INFO: the home relay */
+    NBL_EVT_RELAY_DOWN,         /* CONNECTIVITY WARNING */
+    NBL_EVT_NETMAP_UPDATED,     /* SYSTEM INFO "Network map updated" (meta: serial, peers) */
+    NBL_EVT_ROUTE_PEER_CHANGED, /* NETWORK WARNING "Routing peer changed" (meta: network, previous_peer, peer) */
+    NBL_EVT_ROUTE_NO_PEER,      /* NETWORK WARNING "No routing peer available" (meta: network, previous_peer) */
+    NBL_EVT_DNS_UNREACHABLE,    /* DNS WARNING "Nameserver group unreachable" (meta: upstreams) */
+    NBL_EVT_DNS_RECOVERED,      /* DNS INFO "Nameserver group recovered" (meta: upstreams) */
+    NBL_EVT_OFFLINE_REBOOT,     /* SYSTEM CRITICAL: CONFIG_NBL_OFFLINE_REBOOT restarts the chip now */
+    NBL_EVT_REMOTE_JOB,         /* SYSTEM INFO: a remote job is done (meta: job, upload_key) */
+    NBL_EVT_REMOTE_JOB_FAILED,  /* SYSTEM WARNING: a remote job failed or was refused (meta: job, reason) */
+} nbl_event_id_t;
+
+#define NBL_EVENT_HISTORY 10
+
+typedef struct {
+    uint32_t seq;          /* 1, 2, ... since boot */
+    nbl_event_id_t id;
+    nbl_ev_severity_t severity;
+    nbl_ev_category_t category;
+    int64_t uptime_us;     /* esp_timer_get_time() */
+    int64_t time;          /* wall clock (seconds since 1970), 0 if not set yet */
+    char message[40];      /* the official client's text where it has the event */
+    char user_message[96]; /* for a person, "" if none */
+    char meta[112];        /* "key=value key=value" */
+} nbl_event_t;
+
+/** Called for every event in the task that produced it: the client's control task, a task in
+ *  getaddrinfo() (nameserver events) or the esp_timer task (offline reboot, right before the
+ *  restart). Keep it short and non-blocking (set a flag, an LED, post to a queue). NULL removes
+ *  it. Can be set before nbl_start(). */
+typedef void (*nbl_event_cb_t)(const nbl_event_t *ev, void *arg);
+void nbl_set_event_cb(nbl_event_cb_t cb, void *arg);
+/** Copies up to max of the last NBL_EVENT_HISTORY events, oldest first. Thread-safe. */
+int nbl_get_events(nbl_event_t *out, int max);
+
 #ifdef __cplusplus
 }
 #endif

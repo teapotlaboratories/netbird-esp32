@@ -8,6 +8,12 @@ All notable changes to this project are documented here. The format follows
 
 ### Added
 
+- Events: `nbl_set_event_cb()` and `nbl_get_events()` (the last 10). The official client's
+  system events where netbird-lite has the feature (network map updated, routing peer changed, no
+  routing peer available, nameserver group unreachable and recovered) with its messages and
+  metadata, plus connected, disconnected, login rejected, SSO required, signal and relay up and
+  down, remote job results and the offline reboot. The example logs them and shows them on
+  `/events`.
 - Remote jobs: the device keeps management's `Job` stream open, as the official client does.
   With `CONFIG_NBL_REMOTE_JOBS` (off by default) "Create Debug Bundle" in the dashboard gets a zip
   archive with the device's status, network map summary, settings, system data and the last

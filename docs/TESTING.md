@@ -60,6 +60,24 @@ To test:
 - [ ] A user pending approval or blocked; a token of another user for an existing peer.
 - [ ] Peer approval on, and the provider not reachable while the device waits.
 
+## Events
+
+Tested on the test server (`/events` and the example's log): connected, signal and relay up at
+boot; disconnected, signal and relay down and everything back after a restart of the management
+container; "Routing peer changed" when the preferred routing peer of `*.sslip.io` stopped and
+again when it was back, none at boot (also on the production account, where the first choices
+move to the peer that connects first); "No routing peer available" for both domain routes 70 s after both
+routing peers stopped (lazy connections off), no event when they came back; a nameserver group
+on a peer's address: unreachable at the first query after the peer stopped, recovered at the
+first query after it was back; a refused remote job.
+
+To test:
+- [ ] Login rejected (a used-up setup key), SSO required, offline reboot (the event before the
+  restart).
+- [ ] A remote job that succeeds (`CONFIG_NBL_REMOTE_JOBS`).
+- [ ] Network routes (not only domain routes): a changed and a lost routing peer.
+- [ ] Many events at once on the production account (35 peers): the callback's stack use.
+
 ## Remote jobs (`CONFIG_NBL_REMOTE_JOBS`)
 
 Tested on the test server with NetBird's upload server (`netbirdio/upload:0.85.0`, local

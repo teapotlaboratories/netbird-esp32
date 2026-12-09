@@ -553,6 +553,25 @@ reference backend (`CONFIG_NBL_H2_NGHTTP2`).
   404 upload URL (failed with the reason), refusal without the option, the stream back after a
   management restart. See TESTING.md.
 
+## Events (official client: SystemEvent)
+
+The official client keeps the last 10 events (`client/internal/peer/status.go`, eventQueueSize)
+and streams them to its UI over the daemon's `SubscribeEvents`; nothing goes to management.
+`PublishEvent(severity, category, message, userMessage, metadata)` callers whose features
+netbird-lite has:
+
+- `engine.go`: INFO SYSTEM "Network map updated" for every map.
+- `routemanager/client/client.go`: WARNING NETWORK "Routing peer changed" (network, id,
+  previous_peer, peer, reason) and "No routing peer available" (network, id, previous_peer)
+  when no candidate is left; a peer counts as candidate unless it is connecting, so an idle lazy
+  peer is one. Exit node events ("Default route added", "... disconnected ...") are not used.
+- `dns/server.go`: WARNING DNS "Nameserver group unreachable" and INFO "Nameserver group
+  recovered" with `upstreams`, from the upstream resolver's health of real queries.
+
+Not ported: panic, session deadline, MDM, network selection, updater and posture certificate
+events. netbird-lite adds connection events (connected, disconnected, login rejected, SSO
+required, signal, relay, offline reboot) and remote job results under its own messages.
+
 ## DNS (NetworkMap.DNSConfig)
 
 - `DNSConfig` (field 6 of `NetworkMap`): `ServiceEnable`, `NameServerGroups`, `CustomZones`. The

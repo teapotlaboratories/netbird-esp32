@@ -27,6 +27,7 @@
 #include "nbl_croute.h"
 #include "nbl_crypto.h"
 #include "nbl_dns_esp.h"
+#include "nbl_events.h"
 #include "nbl_fwd.h"
 #include "nbl_h2.h"
 #if CONFIG_NBL_REMOTE_JOBS
@@ -272,6 +273,13 @@ static struct {
     int n_cr;
     nbl_cr_sel_t cr_sel[CR_CANDS];
     int n_cr_sel;
+    struct {             /* per chosen group: had a reachable peer, reported without one */
+        uint32_t group;
+        bool armed, down;
+        int64_t since_us;
+        char peer[9];    /* key prefix of the last chosen peer */
+    } cr_avail[CR_CANDS];
+    int n_cr_avail;
     nbl_wg_croute_t cr_set[NBL_NM_MAX_CROUTES];
     int n_cr_set;
     nbl_wg_dgroup_t dg_set[NBL_WG_DGROUPS]; /* domain routes and their routing peers in effect */
@@ -327,6 +335,8 @@ static void offline_check(void *arg)
         s_offline_reboots++;
         ESP_LOGE(TAG, "No NetBird connection for %lu min: rebooting (offline reboot %lu)",
                  (unsigned long)(off / 60), (unsigned long)s_offline_reboots);
+        nbl_event_post(NBL_EVT_OFFLINE_REBOOT, "No NetBird connection: restarting the device.",
+                       "offline_min=%lu reboot=%lu", (unsigned long)(off / 60), (unsigned long)s_offline_reboots);
         esp_restart();
     }
 }
@@ -367,8 +377,19 @@ static void st_publish(void)
 
 static void set_state(nbl_state_t s)
 {
+    nbl_state_t prev = C.st.state;
     C.st.state = s;
     st_publish();
+    if (s == NBL_SYNCED && prev != NBL_SYNCED) {
+        nbl_event_post(NBL_EVT_CONNECTED, "NetBird is connected.", "ip=%s", C.st.ip);
+    } else if (prev == NBL_SYNCED && s != NBL_SYNCED) {
+        nbl_event_post(NBL_EVT_DISCONNECTED, "NetBird lost its connection and is reconnecting.", "error=%s",
+                       C.st.last_error);
+    }
+    if (s == NBL_FATAL && prev != NBL_FATAL) {
+        nbl_event_post(NBL_EVT_LOGIN_REJECTED, "The login was rejected: check the setup key or the peer.",
+                       "error=%s", C.st.last_error);
+    }
 }
 
 static void set_err(const char *fmt, const char *a)
@@ -1094,6 +1115,7 @@ static void sig_drop(void)
     if (C.st.signal_up) {
         C.st.signal_up = false;
         st_publish();
+        nbl_event_post(NBL_EVT_SIGNAL_DOWN, NULL, "server=%s", C.sig_host);
     }
 }
 
@@ -1219,6 +1241,7 @@ static bool sig_service(void)
                 C.st.signal_up = true;
                 st_publish();
                 ESP_LOGI(TAG, "Signal stream registered");
+                nbl_event_post(NBL_EVT_SIGNAL_UP, NULL, "server=%s", C.sig_host);
                 for (int i = 0; i < MAX_PEERS; i++) {
                     if (C.peers[i].used && !C.peers[i].up) {
                         C.peers[i].offers = 0; /* offer again right away */
@@ -1795,6 +1818,98 @@ static const char *dr_label(uint32_t group)
     return "?";
 }
 
+/* Events as the official client's route watcher publishes them: the routing peer of a network
+ * changed, or none is left while the route is still in the map. */
+static const char *slot_key(int slot)
+{
+    for (int i = 0; i < MAX_PEERS; i++) {
+        if (C.peers[i].used && C.peers[i].wg_slot == slot) {
+            return C.peers[i].key;
+        }
+    }
+    return "-";
+}
+
+static void route_net_str(uint32_t net, uint8_t prefix, uint32_t group, char *out, size_t cap)
+{
+    if (group) {
+        snprintf(out, cap, "%s", dr_label(group));
+        return;
+    }
+    const uint8_t *b = (const uint8_t *)&net;
+    snprintf(out, cap, "%u.%u.%u.%u/%u", b[0], b[1], b[2], b[3], prefix);
+}
+
+static void route_lost_event(uint32_t net, uint8_t prefix, uint32_t group, int slot)
+{
+    bool listed = false; /* still a route of the map: no peer for it now */
+    for (int i = 0; i < C.n_cr && !listed; i++) {
+        listed = group ? C.cr[i].group == group && !C.cr[i].prefix
+                       : C.cr[i].net == net && C.cr[i].prefix == prefix;
+    }
+    if (!listed) {
+        return;
+    }
+    char n[64];
+    route_net_str(net, prefix, group, n, sizeof(n));
+    nbl_event_post(NBL_EVT_ROUTE_NO_PEER, NULL, "network=%s previous_peer=%.8s", n, slot_key(slot));
+}
+
+/* Events of the official client's route watcher. "Routing peer changed": the choice moved
+ * while the route had a reachable peer (not the first choices at boot, made before any peer is
+ * connected). "No routing peer available": the chosen peer stays unreachable; only after the
+ * route had a reachable peer, not for an idle lazy peer, once until one is back. */
+#define CR_LOST_US (30 * 1000 * 1000)
+
+static void croutes_avail(const nbl_cr_peer_t *ps, int64_t now_us)
+{
+    int n = 0;
+    for (int i = 0; i < C.n_cr_sel && n < (int)(sizeof(C.cr_avail) / sizeof(C.cr_avail[0])); i++) {
+        const nbl_cr_sel_t *s = &C.cr_sel[i];
+        const peer_t *p = &C.peers[s->peer];
+        int e = -1;
+        for (int j = n; j < C.n_cr_avail && e < 0; j++) {
+            e = C.cr_avail[j].group == s->group ? j : -1;
+        }
+        if (e < 0) {
+            e = C.n_cr_avail < (int)(sizeof(C.cr_avail) / sizeof(C.cr_avail[0])) ? C.n_cr_avail++ : n;
+            C.cr_avail[e].group = s->group;
+            C.cr_avail[e].armed = C.cr_avail[e].down = false;
+            C.cr_avail[e].since_us = 0;
+            C.cr_avail[e].peer[0] = 0;
+        }
+        if (e != n) { /* keep the entries of the chosen groups at the front */
+            __typeof__(C.cr_avail[0]) t = C.cr_avail[n];
+            C.cr_avail[n] = C.cr_avail[e];
+            C.cr_avail[e] = t;
+        }
+        __typeof__(C.cr_avail[0]) *a = &C.cr_avail[n++];
+        char net[64];
+        uint32_t grp = !s->prefix && !s->net ? s->group : 0;
+        if (a->peer[0] && strncmp(a->peer, p->key, 8) != 0 && a->armed) {
+            route_net_str(s->net, s->prefix, grp, net, sizeof(net));
+            nbl_event_post(NBL_EVT_ROUTE_PEER_CHANGED, NULL, "network=%s previous_peer=%s peer=%.8s", net, a->peer,
+                           p->key);
+        }
+        strlcpy(a->peer, p->key, sizeof(a->peer));
+        if (ps[s->peer].up || p->idle) { /* heard from recently, as for the choice */
+            a->armed = true;
+            a->down = false;
+            a->since_us = 0;
+        } else if (a->armed && !a->down) {
+            if (!a->since_us) {
+                a->since_us = now_us;
+            } else if (now_us - a->since_us >= CR_LOST_US) {
+                a->down = true;
+                route_net_str(s->net, s->prefix, grp, net, sizeof(net));
+                ESP_LOGW(TAG, "No reachable routing peer for %s (peer %.8s)", net, p->key);
+                nbl_event_post(NBL_EVT_ROUTE_NO_PEER, NULL, "network=%s previous_peer=%.8s", net, p->key);
+            }
+        }
+    }
+    C.n_cr_avail = n;
+}
+
 /* Once a second and after each network map: choose the routing peers and hand the result to
  * lwIP when it changed. */
 static void croutes_tick(int64_t now_us)
@@ -1829,6 +1944,7 @@ static void croutes_tick(int64_t now_us)
         }
     }
     C.n_cr_sel = nbl_cr_select(C.cr, C.n_cr, ps, MAX_PEERS, C.cr_sel, C.n_cr_sel, CROUTES + DROUTES, now_us / 1000);
+    croutes_avail(ps, now_us);
     nbl_wg_croute_t tbl[NBL_NM_MAX_CROUTES];
     nbl_wg_dgroup_t dg[NBL_WG_DGROUPS];
     int n = 0, ndg = 0;
@@ -1894,7 +2010,9 @@ static void croutes_tick(int64_t now_us)
                 kept = tbl[i].net == C.cr_set[j].net && tbl[i].mask == C.cr_set[j].mask;
             }
             if (!kept) {
-                log_net("Route", C.cr_set[j].net, (uint8_t)__builtin_popcount(C.cr_set[j].mask), " removed");
+                uint8_t pl = (uint8_t)__builtin_popcount(C.cr_set[j].mask);
+                log_net("Route", C.cr_set[j].net, pl, " removed");
+                route_lost_event(C.cr_set[j].net, pl, 0, C.cr_set[j].slot);
             }
         }
         memcpy(C.cr_set, tbl, (size_t)n * sizeof(*tbl));
@@ -1909,6 +2027,7 @@ static void croutes_tick(int64_t now_us)
             }
             if (!kept) {
                 ESP_LOGI(TAG, "Domain route %s removed", dr_label(C.dg_set[j].group));
+                route_lost_event(0, 0, C.dg_set[j].group, C.dg_set[j].slot);
             }
         }
         memcpy(C.dg_set, dg, (size_t)ndg * sizeof(*dg));
@@ -2092,6 +2211,8 @@ static void apply_map(const nbl_netmap_t *nm)
                       "no inbound traffic is accepted");
     }
     C.synced = true;
+    nbl_event_post(NBL_EVT_NETMAP_UPDATED, NULL, "serial=%lu peers=%d rules=%d", (unsigned long)nm->serial, n,
+                   nm->n_rules);
     set_state(NBL_SYNCED);
 }
 
@@ -2593,6 +2714,9 @@ static void job_on_msg(void *ctx, const uint8_t *msg, size_t len)
 #endif
     if (refuse) {
         ESP_LOGW(TAG, "Refusing remote job: %s", refuse);
+        nbl_event_post(NBL_EVT_REMOTE_JOB_FAILED, NULL, "job=%s reason=%s",
+                       rq.which_workload_parameters == management_JobRequest_bundle_tag ? "debug_bundle" : "other",
+                       refuse);
         memcpy(C.job_refuse_id, rq.ID.bytes, rq.ID.size);
         C.job_refuse_len = rq.ID.size;
         C.job_refuse = refuse;
@@ -3027,6 +3151,7 @@ static void job_run(void)
         why = "cannot start the upload";
     }
     ESP_LOGW(TAG, "Debug bundle failed: %s", why);
+    nbl_event_post(NBL_EVT_REMOTE_JOB_FAILED, NULL, "job=debug_bundle reason=%s", why);
     if (C.job.gen == C.job_gen) {
         job_answer(C.job.id, C.job.id_len, false, why, NULL);
     }
@@ -3049,6 +3174,11 @@ static void job_service(int64_t now)
     }
     nbl_upload_res_t r;
     if (C.job.state == JOB_UPLOAD && nbl_upload_poll(&r)) {
+        if (r.ok) {
+            nbl_event_post(NBL_EVT_REMOTE_JOB, NULL, "job=debug_bundle upload_key=%.80s", r.key);
+        } else {
+            nbl_event_post(NBL_EVT_REMOTE_JOB_FAILED, NULL, "job=debug_bundle reason=%.80s", r.reason);
+        }
         if (C.job.gen == C.job_gen) {
             job_answer(C.job.id, C.job.id_len, r.ok, r.reason, r.key);
             ESP_LOGI(TAG, "Remote job %s", r.ok ? "done: debug bundle uploaded" : "failed");
@@ -3166,6 +3296,9 @@ static void tick(void)
     C.st.peers_idle = idle;
     C.st.peers_direct = ice_poll(now);
     croutes_tick(now);
+    if (relay != C.st.relay_up) {
+        nbl_event_post(relay ? NBL_EVT_RELAY_UP : NBL_EVT_RELAY_DOWN, NULL, "relays=%d", nbl_relay_count());
+    }
     C.st.relay_up = relay;
     C.st.relays = nbl_relay_count();
 #if CONFIG_NBL_OFFLINE_REBOOT
@@ -3298,6 +3431,11 @@ static void sso_show(const char *uri, const char *code)
     strlcpy(C.st.sso_url, uri, sizeof(C.st.sso_url));
     strlcpy(C.st.sso_code, code, sizeof(C.st.sso_code));
     st_publish();
+    if (code[0]) {
+        char um[96];
+        snprintf(um, sizeof(um), "Confirm code %.16s at %.60s", code, uri);
+        nbl_event_post(NBL_EVT_SSO_REQUIRED, um, "url=%.80s code=%.16s", uri, code);
+    }
 }
 
 /* The device authorization grant (RFC 8628) with the provider management named. Shows the code

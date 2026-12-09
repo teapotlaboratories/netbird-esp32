@@ -50,6 +50,69 @@ static esp_err_t root_get(httpd_req_t *req)
     return httpd_resp_send(req, buf, HTTPD_RESP_USE_STRLEN);
 }
 
+/* Events: the callback runs in the client's task (see nbl_set_event_cb()): only log here. A
+ * real device would set an LED or notify its own task. */
+static const char *const EV_SEV[] = {"info", "warning", "error", "critical"};
+
+static void on_event(const nbl_event_t *ev, void *arg)
+{
+    (void)arg;
+    ESP_LOGI(TAG, "event %lu [%s] %s %s", (unsigned long)ev->seq, EV_SEV[ev->severity & 3], ev->message, ev->meta);
+}
+
+/* JSON string body: quotes, backslashes and control characters escaped */
+static size_t json_esc(char *out, size_t cap, const char *s)
+{
+    size_t o = 0;
+    for (; *s && o + 7 < cap; s++) {
+        unsigned char c = (unsigned char)*s;
+        if (c == '"' || c == '\\') {
+            out[o++] = '\\';
+            out[o++] = (char)c;
+        } else if (c < 0x20) {
+            o += (size_t)snprintf(out + o, cap - o, "\\u%04x", c);
+        } else {
+            out[o++] = (char)c;
+        }
+    }
+    out[o] = 0;
+    return o;
+}
+
+static esp_err_t events_get(httpd_req_t *req)
+{
+    nbl_event_t *ev = malloc(NBL_EVENT_HISTORY * sizeof(*ev));
+    char *buf = malloc(4096);
+    if (!ev || !buf) {
+        free(ev);
+        free(buf);
+        return httpd_resp_send_500(req);
+    }
+    int n = nbl_get_events(ev, NBL_EVENT_HISTORY);
+    size_t o = (size_t)snprintf(buf, 4096, "[");
+    for (int i = 0; i < n && o < 3800; i++) {
+        char msg[200], um[200], meta[240];
+        json_esc(msg, sizeof(msg), ev[i].message);
+        json_esc(um, sizeof(um), ev[i].user_message);
+        json_esc(meta, sizeof(meta), ev[i].meta);
+        o += (size_t)snprintf(buf + o, 4096 - o,
+                              "%s{\"seq\":%lu,\"id\":%d,\"severity\":\"%s\",\"category\":%d,\"uptime_s\":%lld,"
+                              "\"time\":%lld,\"message\":\"%s\",\"user_message\":\"%s\",\"meta\":\"%s\"}",
+                              i ? "," : "", (unsigned long)ev[i].seq, (int)ev[i].id, EV_SEV[ev[i].severity & 3],
+                              (int)ev[i].category, (long long)(ev[i].uptime_us / 1000000), (long long)ev[i].time, msg, um,
+                              meta);
+    }
+    if (o < 4094) {
+        buf[o++] = ']';
+        buf[o] = 0;
+    }
+    httpd_resp_set_type(req, "application/json");
+    esp_err_t r = httpd_resp_send(req, buf, (ssize_t)o);
+    free(ev);
+    free(buf);
+    return r;
+}
+
 static esp_err_t status_get(httpd_req_t *req)
 {
     nbl_status_t st;
@@ -256,6 +319,7 @@ void app_main(void)
         const httpd_uri_t uris[] = {
             {.uri = "/", .method = HTTP_GET, .handler = root_get},
             {.uri = "/status", .method = HTTP_GET, .handler = status_get},
+            {.uri = "/events", .method = HTTP_GET, .handler = events_get},
             {.uri = "/echo", .method = HTTP_POST, .handler = echo_post},
             {.uri = "/blob", .method = HTTP_GET, .handler = blob_get},
             {.uri = "/fetch", .method = HTTP_GET, .handler = fetch_get},
@@ -274,6 +338,7 @@ void app_main(void)
         .setup_key = CONFIG_EXAMPLE_NB_SETUP_KEY[0] ? CONFIG_EXAMPLE_NB_SETUP_KEY : NULL,
         .hostname = CONFIG_EXAMPLE_NB_HOSTNAME[0] ? CONFIG_EXAMPLE_NB_HOSTNAME : NULL,
     };
+    nbl_set_event_cb(on_event, NULL);
     esp_err_t err = nbl_start(&cfg);
     if (err != ESP_OK) {
         /* No reboot loop: e.g. an unregistered device without a setup key stays reachable on the LAN. */

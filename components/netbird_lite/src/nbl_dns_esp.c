@@ -20,6 +20,7 @@
 #include "nbl_croute.h"
 #include "nbl_dns.h"
 #include "nbl_dns_esp.h"
+#include "nbl_events.h"
 #include "nbl_wg.h"
 #include "netbird_lite.h"
 
@@ -291,6 +292,66 @@ static void plan(work_t *w, const char *name)
     xSemaphoreGive(s_mu);
 }
 
+/* Nameserver group health, as the official client reports it: an event when none of a group's
+ * servers answers, and one when it answers again. Keyed by the group's first server, so it
+ * survives a new network map with the same group. */
+#define NS_HEALTH 8
+static struct {
+    uint32_t ip;
+    uint16_t port;
+    bool down;
+} s_health[NS_HEALTH];
+static portMUX_TYPE s_health_lock = portMUX_INITIALIZER_UNLOCKED;
+
+static void ns_health(const cand_t *c, bool answered)
+{
+    if (!c->n_ip) {
+        return;
+    }
+    int e = -1, free_e = -1;
+    bool changed = false;
+    taskENTER_CRITICAL(&s_health_lock);
+    for (int i = 0; i < NS_HEALTH && e < 0; i++) {
+        if (s_health[i].ip == c->ip[0] && s_health[i].port == c->port[0]) {
+            e = i;
+        } else if (free_e < 0 && !s_health[i].down) {
+            free_e = i;
+        }
+    }
+    if (e < 0 && !answered && free_e >= 0) {
+        e = free_e;
+        s_health[e].ip = c->ip[0];
+        s_health[e].port = c->port[0];
+        s_health[e].down = false;
+    }
+    if (e >= 0 && s_health[e].down == answered) {
+        s_health[e].down = !answered;
+        changed = true;
+    }
+    taskEXIT_CRITICAL(&s_health_lock);
+    if (!changed) {
+        return;
+    }
+    char ups[96];
+    size_t o = 0;
+    ups[0] = 0;
+    for (int k = 0; k < c->n_ip && o + 24 < sizeof(ups); k++) {
+        const uint8_t *b = (const uint8_t *)&c->ip[k];
+        o += (size_t)snprintf(ups + o, sizeof(ups) - o, "%s%u.%u.%u.%u:%u", k ? "," : "", b[0], b[1], b[2], b[3],
+                              c->port[k]);
+    }
+    if (answered) {
+        ESP_LOGI(TAG, "Nameservers %s answer again", ups);
+        nbl_event_post(NBL_EVT_DNS_RECOVERED, "DNS servers are reachable again.", "upstreams=%s", ups);
+    } else {
+        ESP_LOGW(TAG, "Nameservers %s do not answer", ups);
+        nbl_event_post(NBL_EVT_DNS_UNREACHABLE,
+                       "Unable to reach one or more DNS servers. This might affect your ability to connect to "
+                       "some services.",
+                       "upstreams=%s", ups);
+    }
+}
+
 /* NBL_DNS_ANS_A: *ip found. NBL_DNS_ANS_NONE: a match-domain group says the name does not exist.
  * NBL_DNS_ANS_FAIL: no group for the name, or none answered: the normal DNS decides. */
 static nbl_dns_ans_t ns_resolve(const char *name, uint32_t *ip)
@@ -303,6 +364,7 @@ static nbl_dns_ans_t ns_resolve(const char *name, uint32_t *ip)
     nbl_dns_ans_t res = NBL_DNS_ANS_FAIL;
     for (int i = 0; i < w->n && res == NBL_DNS_ANS_FAIL; i++) {
         const cand_t *c = &w->c[i];
+        bool answered = false;
         for (int k = 0; k < c->n_ip; k++) {
             int n;
             nbl_dns_ans_t r = ask(&w->io, c->ip[k], c->port[k], c->name, NS_TIMEOUT_US, NS_TIMEOUT_US, ip, 1, &n);
@@ -312,9 +374,11 @@ static nbl_dns_ans_t ns_resolve(const char *name, uint32_t *ip)
                 res = r;
             }
             if (r != NBL_DNS_ANS_FAIL) {
+                answered = true;
                 break; /* the server answered: no other server of the group is asked */
             }
         }
+        ns_health(c, answered);
     }
     free(w);
     return res;

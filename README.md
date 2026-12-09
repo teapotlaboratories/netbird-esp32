@@ -44,6 +44,7 @@ the Apache-2.0 license in case it is useful to you too.
 | SSO login | OAuth 2.0 device authorization grant (RFC 8628) over HTTPS/1.1 (`CONFIG_NBL_SSO`) | a device without a setup key shows a URL and a code; a person confirms it with the identity provider |
 | Peer metadata | `PeerSystemMeta` with every login and sync, `SyncMeta` when the addresses change (`CONFIG_NBL_META_DETAILS`) | the dashboard shows the device's addresses, chip and settings; network range posture checks match its LAN |
 | Remote jobs | `Job` stream, a zip archive uploaded over HTTPS (`CONFIG_NBL_REMOTE_JOBS`) | "Create Debug Bundle" in the dashboard collects the device's status, network map, settings and last log lines, anonymized on request |
+| Events | the official client's system events (severity, category, message, metadata) plus connection changes; a callback and the last 10 | the application lights an LED when the device lost NetBird, a routing peer or a nameserver group |
 
 Once connected, the device has a normal lwIP interface with its NetBird address. Sockets,
 `esp_http_server`, MQTT clients and everything else work over it unchanged.
@@ -197,7 +198,8 @@ Kconfig (`idf.py menuconfig` -> *netbird-lite*):
 | `NBL_CTRL_STACK`, `NBL_RELAY_STACK` | 10240, 6144 | task stacks; measured peaks about 6.3 KB and 4 KB |
 
 `nbl_get_status()` returns the state, the NetBird address, the WireGuard public key, the peer
-count and relay/firewall counters; `nbl_forget()` erases the stored identity.
+count and relay/firewall counters; `nbl_forget()` erases the stored identity. For changes as they
+happen see [Events](#events).
 
 ## Routing peer and exit node
 
@@ -433,6 +435,54 @@ failed.
   to its `https://.../upload-url`; it overrides the request's URL. Only https URLs are used.
 - The upload runs in a task of its own (about 30 KB of internal RAM for TLS while it lasts); the
   connections are served meanwhile. A bundle of the test device is 7 to 8 KB.
+
+## Events
+
+The official client publishes system events (shown by its UI and `netbird status`); netbird-lite
+produces the same ones where it has the feature, plus the connection changes a device without a
+screen needs to signal:
+
+| Event | Severity | When | Metadata |
+|---|---|---|---|
+| `NBL_EVT_CONNECTED` | info | logged in, first network map of a session | `ip` |
+| `NBL_EVT_DISCONNECTED` | warning | the session with management ended; the client reconnects by itself | `error` |
+| `NBL_EVT_LOGIN_REJECTED` | error | state `NBL_FATAL` (setup key refused, peer blocked) | `error` |
+| `NBL_EVT_SSO_REQUIRED` | warning | [SSO login](#sso-login): a person has to confirm a code | `url`, `code` |
+| `NBL_EVT_SIGNAL_UP` / `_DOWN` | info / warning | signal stream registered / lost | `server` |
+| `NBL_EVT_RELAY_UP` / `_DOWN` | info / warning | home relay connected / lost | `relays` |
+| `NBL_EVT_NETMAP_UPDATED` | info | "Network map updated", each map | `serial`, `peers`, `rules` |
+| `NBL_EVT_ROUTE_PEER_CHANGED` | warning | "Routing peer changed" for a route or domain route | `network`, `previous_peer`, `peer` |
+| `NBL_EVT_ROUTE_NO_PEER` | warning | "No routing peer available": the chosen routing peer not heard from for 70 s (40 s, then 30 s) and no other one, or gone from the map | `network`, `previous_peer` |
+| `NBL_EVT_DNS_UNREACHABLE` / `_RECOVERED` | warning / info | "Nameserver group unreachable" / "recovered": none of a group's servers answered a query / one answers again | `upstreams` |
+| `NBL_EVT_REMOTE_JOB` / `_FAILED` | info / warning | a [remote job](#remote-jobs-debug-bundles) done / failed or refused | `job`, `upload_key` or `reason` |
+| `NBL_EVT_OFFLINE_REBOOT` | critical | [offline reboot](#unattended-devices), right before the restart | `offline_min`, `reboot` |
+
+```c
+static void on_event(const nbl_event_t *ev, void *arg)
+{
+    if (ev->severity >= NBL_EV_WARNING) {
+        /* set an LED, notify a task: no blocking calls here */
+    }
+}
+
+nbl_set_event_cb(on_event, NULL);   /* before or after nbl_start() */
+nbl_event_t ev[NBL_EVENT_HISTORY];
+int n = nbl_get_events(ev, NBL_EVENT_HISTORY);   /* the last 10, oldest first */
+```
+
+Each event has a sequence number, the uptime, the wall-clock time (0 before the clock is set),
+the official client's message where it has the event, a message for a person and the metadata as
+`key=value` text. The callback runs in the task that produced the event: the client's task,
+a task that called `getaddrinfo()` (nameserver events) or the timer task (offline reboot). As
+in the official client, an idle lazy routing peer counts as available (its loss is noticed only
+once there is traffic for it), and nameserver health is learned from queries: a group nobody asks
+is never reported. A route's peer change counts only once the route had a reachable peer, so
+the choices at boot, made before any peer is connected, are not reported. The example logs every event and shows the history on
+`/events`.
+
+Not produced: the official client's events for features netbird-lite does not have (exit
+nodes, network selection, MDM, updates, posture certificates, session deadline) and
+traffic events (flow logs).
 
 ## NetBird names
 

@@ -27,7 +27,8 @@ ESP_ERROR_CHECK(nbl_start(&cfg));            /* starts the tasks and returns imm
 
 Once connected, the device has a normal lwIP interface with its NetBird address, so sockets,
 `esp_http_server` and MQTT work over it unchanged. `nbl_get_status()` reports the state, the
-NetBird address, the peer count and relay/firewall counters. Options are under
+NetBird address, the peer count and relay/firewall counters; `nbl_set_event_cb()` and
+`nbl_get_events()` report connection, route, nameserver and job events as they happen. Options are under
 `idf.py menuconfig` -> *netbird-lite*. A complete example app is in the repository
 (`examples/basic`).
 
