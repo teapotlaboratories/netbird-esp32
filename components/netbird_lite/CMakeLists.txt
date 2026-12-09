@@ -9,6 +9,7 @@ idf_component_register(
         "src/nbl_fwd.c"
         "src/nbl_grpc.c"
         "src/nbl_ice.c"
+        "src/nbl_meta.c"
         "src/nbl_h2p.c"
         "src/nbl_netmap.c"
         "src/nbl_relay.c"

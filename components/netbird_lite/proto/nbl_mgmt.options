@@ -16,6 +16,12 @@ management.PeerSystemMeta.netbirdVersion  max_size:32
 management.PeerSystemMeta.uiVersion       max_size:8
 management.PeerSystemMeta.kernelVersion   max_size:24
 management.PeerSystemMeta.OSVersion       max_size:24
+management.PeerSystemMeta.networkAddresses type:FT_CALLBACK
+management.PeerSystemMeta.sysSerialNumber max_size:24
+management.PeerSystemMeta.sysProductName  max_size:40
+management.PeerSystemMeta.sysManufacturer max_size:16
+management.NetworkAddress.netIP           max_size:20
+management.NetworkAddress.mac             max_size:18
 
 management.LoginRequest.setupKey       max_size:64
 management.LoginRequest.jwtToken       type:FT_CALLBACK

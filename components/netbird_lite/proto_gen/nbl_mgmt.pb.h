@@ -50,6 +50,33 @@ typedef struct _management_ServerKeyResponse {
     int32_t version;
 } management_ServerKeyResponse;
 
+typedef struct _management_NetworkAddress {
+    char netIP[20];
+    char mac[18];
+} management_NetworkAddress;
+
+/* Settings of the peer, shown in the dashboard. Upstream also has serverVNCAllowed (18) and the
+ ML-KEM flags (19, 20). */
+typedef struct _management_Flags {
+    bool rosenpassEnabled;
+    bool rosenpassPermissive;
+    bool serverSSHAllowed;
+    bool disableClientRoutes;
+    bool disableServerRoutes;
+    bool disableDNS;
+    bool disableFirewall;
+    bool blockLANAccess;
+    bool blockInbound;
+    bool lazyConnectionEnabled;
+    bool enableSSHRoot;
+    bool enableSSHSFTP;
+    bool enableSSHLocalPortForwarding;
+    bool enableSSHRemotePortForwarding;
+    bool disableSSHAuth;
+    bool disableIPv6;
+    bool remoteJobsAllowed;
+} management_Flags;
+
 typedef struct _management_PeerSystemMeta {
     char hostname[40];
     char goOS[16];
@@ -61,6 +88,14 @@ typedef struct _management_PeerSystemMeta {
     char uiVersion[8];
     char kernelVersion[24];
     char OSVersion[24];
+    pb_callback_t networkAddresses;
+    char sysSerialNumber[24];
+    char sysProductName[40];
+    char sysManufacturer[16];
+    /* Environment (15), files (16), capabilities (18), syncMessageVersion (19), certificateProofs
+ (20) and sysHardwareUUID (21) are not sent. */
+    bool has_flags;
+    management_Flags flags;
 } management_PeerSystemMeta;
 
 typedef struct _management_LoginRequest {
@@ -91,6 +126,12 @@ typedef struct _management_SyncRequest {
     bool has_meta;
     management_PeerSystemMeta meta;
 } management_SyncRequest;
+
+/* SyncMeta: new metadata during a session (here: the network addresses changed). */
+typedef struct _management_SyncMetaRequest {
+    bool has_meta;
+    management_PeerSystemMeta meta;
+} management_SyncMetaRequest;
 
 typedef struct _management_HostConfig {
     pb_callback_t uri;
@@ -273,7 +314,10 @@ extern "C" {
 
 
 
+
+
 #define management_DeviceAuthorizationFlow_Provider_ENUMTYPE management_DeviceAuthorizationFlow_provider
+
 
 
 
@@ -305,11 +349,14 @@ extern "C" {
 /* Initializer values for message structs */
 #define management_Empty_init_default            {0}
 #define management_ServerKeyResponse_init_default {"", 0}
-#define management_PeerSystemMeta_init_default   {"", "", "", "", "", "", "", "", "", ""}
+#define management_PeerSystemMeta_init_default   {"", "", "", "", "", "", "", "", "", "", {{NULL}, NULL}, "", "", "", false, management_Flags_init_default}
+#define management_NetworkAddress_init_default   {"", ""}
+#define management_Flags_init_default            {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}
 #define management_LoginRequest_init_default     {"", false, management_PeerSystemMeta_init_default, {{NULL}, NULL}}
 #define management_DeviceAuthorizationFlow_init_default {_management_DeviceAuthorizationFlow_provider_MIN, false, management_ProviderConfig_init_default}
 #define management_ProviderConfig_init_default   {"", "", "", "", "", 0}
 #define management_SyncRequest_init_default      {false, management_PeerSystemMeta_init_default}
+#define management_SyncMetaRequest_init_default  {false, management_PeerSystemMeta_init_default}
 #define management_HostConfig_init_default       {{{NULL}, NULL}, 0}
 #define management_RelayConfig_init_default      {{{NULL}, NULL}, {{NULL}, NULL}, {{NULL}, NULL}}
 #define management_NetbirdConfig_init_default    {{{NULL}, NULL}, false, management_HostConfig_init_default, false, management_RelayConfig_init_default}
@@ -330,11 +377,14 @@ extern "C" {
 #define management_LoginResponse_init_default    {false, management_NetbirdConfig_init_default, false, management_PeerConfig_init_default}
 #define management_Empty_init_zero               {0}
 #define management_ServerKeyResponse_init_zero   {"", 0}
-#define management_PeerSystemMeta_init_zero      {"", "", "", "", "", "", "", "", "", ""}
+#define management_PeerSystemMeta_init_zero      {"", "", "", "", "", "", "", "", "", "", {{NULL}, NULL}, "", "", "", false, management_Flags_init_zero}
+#define management_NetworkAddress_init_zero      {"", ""}
+#define management_Flags_init_zero               {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}
 #define management_LoginRequest_init_zero        {"", false, management_PeerSystemMeta_init_zero, {{NULL}, NULL}}
 #define management_DeviceAuthorizationFlow_init_zero {_management_DeviceAuthorizationFlow_provider_MIN, false, management_ProviderConfig_init_zero}
 #define management_ProviderConfig_init_zero      {"", "", "", "", "", 0}
 #define management_SyncRequest_init_zero         {false, management_PeerSystemMeta_init_zero}
+#define management_SyncMetaRequest_init_zero     {false, management_PeerSystemMeta_init_zero}
 #define management_HostConfig_init_zero          {{{NULL}, NULL}, 0}
 #define management_RelayConfig_init_zero         {{{NULL}, NULL}, {{NULL}, NULL}, {{NULL}, NULL}}
 #define management_NetbirdConfig_init_zero       {{{NULL}, NULL}, false, management_HostConfig_init_zero, false, management_RelayConfig_init_zero}
@@ -357,6 +407,25 @@ extern "C" {
 /* Field tags (for use in manual encoding/decoding) */
 #define management_ServerKeyResponse_key_tag     1
 #define management_ServerKeyResponse_version_tag 3
+#define management_NetworkAddress_netIP_tag      1
+#define management_NetworkAddress_mac_tag        2
+#define management_Flags_rosenpassEnabled_tag    1
+#define management_Flags_rosenpassPermissive_tag 2
+#define management_Flags_serverSSHAllowed_tag    3
+#define management_Flags_disableClientRoutes_tag 4
+#define management_Flags_disableServerRoutes_tag 5
+#define management_Flags_disableDNS_tag          6
+#define management_Flags_disableFirewall_tag     7
+#define management_Flags_blockLANAccess_tag      8
+#define management_Flags_blockInbound_tag        9
+#define management_Flags_lazyConnectionEnabled_tag 10
+#define management_Flags_enableSSHRoot_tag       11
+#define management_Flags_enableSSHSFTP_tag       12
+#define management_Flags_enableSSHLocalPortForwarding_tag 13
+#define management_Flags_enableSSHRemotePortForwarding_tag 14
+#define management_Flags_disableSSHAuth_tag      15
+#define management_Flags_disableIPv6_tag         16
+#define management_Flags_remoteJobsAllowed_tag   17
 #define management_PeerSystemMeta_hostname_tag   1
 #define management_PeerSystemMeta_goOS_tag       2
 #define management_PeerSystemMeta_kernel_tag     3
@@ -367,6 +436,11 @@ extern "C" {
 #define management_PeerSystemMeta_uiVersion_tag  8
 #define management_PeerSystemMeta_kernelVersion_tag 9
 #define management_PeerSystemMeta_OSVersion_tag  10
+#define management_PeerSystemMeta_networkAddresses_tag 11
+#define management_PeerSystemMeta_sysSerialNumber_tag 12
+#define management_PeerSystemMeta_sysProductName_tag 13
+#define management_PeerSystemMeta_sysManufacturer_tag 14
+#define management_PeerSystemMeta_flags_tag      17
 #define management_LoginRequest_setupKey_tag     1
 #define management_LoginRequest_meta_tag         2
 #define management_LoginRequest_jwtToken_tag     3
@@ -379,6 +453,7 @@ extern "C" {
 #define management_DeviceAuthorizationFlow_Provider_tag 1
 #define management_DeviceAuthorizationFlow_ProviderConfig_tag 2
 #define management_SyncRequest_meta_tag          1
+#define management_SyncMetaRequest_meta_tag      1
 #define management_HostConfig_uri_tag            1
 #define management_HostConfig_protocol_tag       2
 #define management_RelayConfig_urls_tag          1
@@ -480,9 +555,43 @@ X(a, STATIC,   SINGULAR, STRING,   OS,                6) \
 X(a, STATIC,   SINGULAR, STRING,   netbirdVersion,    7) \
 X(a, STATIC,   SINGULAR, STRING,   uiVersion,         8) \
 X(a, STATIC,   SINGULAR, STRING,   kernelVersion,     9) \
-X(a, STATIC,   SINGULAR, STRING,   OSVersion,        10)
-#define management_PeerSystemMeta_CALLBACK NULL
+X(a, STATIC,   SINGULAR, STRING,   OSVersion,        10) \
+X(a, CALLBACK, REPEATED, MESSAGE,  networkAddresses,  11) \
+X(a, STATIC,   SINGULAR, STRING,   sysSerialNumber,  12) \
+X(a, STATIC,   SINGULAR, STRING,   sysProductName,   13) \
+X(a, STATIC,   SINGULAR, STRING,   sysManufacturer,  14) \
+X(a, STATIC,   OPTIONAL, MESSAGE,  flags,            17)
+#define management_PeerSystemMeta_CALLBACK pb_default_field_callback
 #define management_PeerSystemMeta_DEFAULT NULL
+#define management_PeerSystemMeta_networkAddresses_MSGTYPE management_NetworkAddress
+#define management_PeerSystemMeta_flags_MSGTYPE management_Flags
+
+#define management_NetworkAddress_FIELDLIST(X, a) \
+X(a, STATIC,   SINGULAR, STRING,   netIP,             1) \
+X(a, STATIC,   SINGULAR, STRING,   mac,               2)
+#define management_NetworkAddress_CALLBACK NULL
+#define management_NetworkAddress_DEFAULT NULL
+
+#define management_Flags_FIELDLIST(X, a) \
+X(a, STATIC,   SINGULAR, BOOL,     rosenpassEnabled,   1) \
+X(a, STATIC,   SINGULAR, BOOL,     rosenpassPermissive,   2) \
+X(a, STATIC,   SINGULAR, BOOL,     serverSSHAllowed,   3) \
+X(a, STATIC,   SINGULAR, BOOL,     disableClientRoutes,   4) \
+X(a, STATIC,   SINGULAR, BOOL,     disableServerRoutes,   5) \
+X(a, STATIC,   SINGULAR, BOOL,     disableDNS,        6) \
+X(a, STATIC,   SINGULAR, BOOL,     disableFirewall,   7) \
+X(a, STATIC,   SINGULAR, BOOL,     blockLANAccess,    8) \
+X(a, STATIC,   SINGULAR, BOOL,     blockInbound,      9) \
+X(a, STATIC,   SINGULAR, BOOL,     lazyConnectionEnabled,  10) \
+X(a, STATIC,   SINGULAR, BOOL,     enableSSHRoot,    11) \
+X(a, STATIC,   SINGULAR, BOOL,     enableSSHSFTP,    12) \
+X(a, STATIC,   SINGULAR, BOOL,     enableSSHLocalPortForwarding,  13) \
+X(a, STATIC,   SINGULAR, BOOL,     enableSSHRemotePortForwarding,  14) \
+X(a, STATIC,   SINGULAR, BOOL,     disableSSHAuth,   15) \
+X(a, STATIC,   SINGULAR, BOOL,     disableIPv6,      16) \
+X(a, STATIC,   SINGULAR, BOOL,     remoteJobsAllowed,  17)
+#define management_Flags_CALLBACK NULL
+#define management_Flags_DEFAULT NULL
 
 #define management_LoginRequest_FIELDLIST(X, a) \
 X(a, STATIC,   SINGULAR, STRING,   setupKey,          1) \
@@ -514,6 +623,12 @@ X(a, STATIC,   OPTIONAL, MESSAGE,  meta,              1)
 #define management_SyncRequest_CALLBACK NULL
 #define management_SyncRequest_DEFAULT NULL
 #define management_SyncRequest_meta_MSGTYPE management_PeerSystemMeta
+
+#define management_SyncMetaRequest_FIELDLIST(X, a) \
+X(a, STATIC,   OPTIONAL, MESSAGE,  meta,              1)
+#define management_SyncMetaRequest_CALLBACK NULL
+#define management_SyncMetaRequest_DEFAULT NULL
+#define management_SyncMetaRequest_meta_MSGTYPE management_PeerSystemMeta
 
 #define management_HostConfig_FIELDLIST(X, a) \
 X(a, CALLBACK, SINGULAR, STRING,   uri,               1) \
@@ -688,10 +803,13 @@ X(a, STATIC,   OPTIONAL, MESSAGE,  peerConfig,        2)
 extern const pb_msgdesc_t management_Empty_msg;
 extern const pb_msgdesc_t management_ServerKeyResponse_msg;
 extern const pb_msgdesc_t management_PeerSystemMeta_msg;
+extern const pb_msgdesc_t management_NetworkAddress_msg;
+extern const pb_msgdesc_t management_Flags_msg;
 extern const pb_msgdesc_t management_LoginRequest_msg;
 extern const pb_msgdesc_t management_DeviceAuthorizationFlow_msg;
 extern const pb_msgdesc_t management_ProviderConfig_msg;
 extern const pb_msgdesc_t management_SyncRequest_msg;
+extern const pb_msgdesc_t management_SyncMetaRequest_msg;
 extern const pb_msgdesc_t management_HostConfig_msg;
 extern const pb_msgdesc_t management_RelayConfig_msg;
 extern const pb_msgdesc_t management_NetbirdConfig_msg;
@@ -715,10 +833,13 @@ extern const pb_msgdesc_t management_LoginResponse_msg;
 #define management_Empty_fields &management_Empty_msg
 #define management_ServerKeyResponse_fields &management_ServerKeyResponse_msg
 #define management_PeerSystemMeta_fields &management_PeerSystemMeta_msg
+#define management_NetworkAddress_fields &management_NetworkAddress_msg
+#define management_Flags_fields &management_Flags_msg
 #define management_LoginRequest_fields &management_LoginRequest_msg
 #define management_DeviceAuthorizationFlow_fields &management_DeviceAuthorizationFlow_msg
 #define management_ProviderConfig_fields &management_ProviderConfig_msg
 #define management_SyncRequest_fields &management_SyncRequest_msg
+#define management_SyncMetaRequest_fields &management_SyncMetaRequest_msg
 #define management_HostConfig_fields &management_HostConfig_msg
 #define management_RelayConfig_fields &management_RelayConfig_msg
 #define management_NetbirdConfig_fields &management_NetbirdConfig_msg
@@ -739,7 +860,10 @@ extern const pb_msgdesc_t management_LoginResponse_msg;
 #define management_LoginResponse_fields &management_LoginResponse_msg
 
 /* Maximum encoded size of messages (where known) */
+/* management_PeerSystemMeta_size depends on runtime parameters */
 /* management_LoginRequest_size depends on runtime parameters */
+/* management_SyncRequest_size depends on runtime parameters */
+/* management_SyncMetaRequest_size depends on runtime parameters */
 /* management_HostConfig_size depends on runtime parameters */
 /* management_RelayConfig_size depends on runtime parameters */
 /* management_NetbirdConfig_size depends on runtime parameters */
@@ -759,12 +883,12 @@ extern const pb_msgdesc_t management_LoginResponse_msg;
 #define MANAGEMENT_NBL_MGMT_PB_H_MAX_SIZE        management_DeviceAuthorizationFlow_size
 #define management_DeviceAuthorizationFlow_size  753
 #define management_Empty_size                    0
-#define management_PeerSystemMeta_size           234
+#define management_Flags_size                    36
+#define management_NetworkAddress_size           40
 #define management_PortInfo_size                 14
 #define management_PortRange_size                12
 #define management_ProviderConfig_size           748
 #define management_ServerKeyResponse_size        60
-#define management_SyncRequest_size              237
 
 #ifdef __cplusplus
 } /* extern "C" */

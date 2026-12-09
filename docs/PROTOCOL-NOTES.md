@@ -465,6 +465,37 @@ reference backend (`CONFIG_NBL_H2_NGHTTP2`).
   after the SSO login, `Login` answered "peer login has expired", the device showed a new code
   and was back on the same peer and address 50 s after it was confirmed.
 
+## Peer metadata (PeerSystemMeta)
+
+- Official client: `client/system/info*.go` and `network_addr.go`; management reads it in
+  `extractPeerMeta` (`management/internals/shared/grpc/server.go`) on `Login`, `Sync` and
+  `SyncMeta` and stores it when it differs (`diffMeta`). Fields sent by netbird-lite: 1-10 (name,
+  OS, versions), `networkAddresses` (11, `NetworkAddress{netIP=1 "a.b.c.d/len", mac=2
+  "aa:bb:.."}`), `sysSerialNumber` (12), `sysProductName` (13), `sysManufacturer` (14), `flags`
+  (17). Not sent: `environment` (15, cloud detection), `files` (16, process checks),
+  `capabilities` (18), `syncMessageVersion` (19: 0 = the classic network map), certificate
+  proofs (20), `sysHardwareUUID` (21). Management ignores `core` (4).
+- Upstream lists interfaces that are up and have a MAC address (so not wt0 or loopback), and
+  skips loopback, link-local and multicast addresses. The netbird-lite equivalent: lwIP netifs
+  that are up with a 6-byte MAC, IPv4 only.
+- The flags are only shown (REST `local_flags`), except `serverSSHAllowed`, which goes to other
+  peers; management does not use them to decide what it sends. The REST API does not return
+  product, manufacturer, `disableIPv6` or the environment; they are in the store
+  (`peers.meta_*`).
+- `SyncMeta` (`EncryptedMessage` with `SyncMetaRequest{meta=1}`, answer `Empty`): management
+  stores the new metadata and recomputes the network maps, posture checks included. The official
+  client calls it when its metadata changes during a session.
+- Posture checks (`management/server/posture/`): network range matches `NetworkAddresses` plus
+  the connection IP; the OS version check returns true for an unknown `goOS`; process checks
+  return an error for one (the peer fails the check); NetBird version uses `netbirdVersion` up to
+  the first `-`/`+`.
+- Tested on the ESP32-S3 (2026-12-09) against the test server: the store had the address, MAC,
+  serial, product, manufacturer and flags; a policy with a network range check (Default policy
+  off) gave the device its peer for allow 10.66.0.0/24 and none for allow 10.99.0.0/24 or deny
+  10.66.0.0/24. A test build added a software netif (192.168.77.1/24) after 60 s and removed it
+  60 s later: `SyncMeta` within 4 and 26 s, and with the range set to 192.168.77.0/24 the
+  network map gained the peer 0.3 s after the first `SyncMeta` and lost it after the second.
+
 ## DNS (NetworkMap.DNSConfig)
 
 - `DNSConfig` (field 6 of `NetworkMap`): `ServiceEnable`, `NameServerGroups`, `CustomZones`. The

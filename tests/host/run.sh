@@ -154,6 +154,9 @@ echo "== unit tests =="
 "$OUT/test_ice"
 "$CC" "${CFLAGS[@]}" -Werror "${SAN[@]}" test_sso.c "$SRC/nbl_sso.c" -o "$OUT/test_sso"
 "$OUT/test_sso"
+"$CC" "${CFLAGS[@]}" -Werror "${SAN[@]}" "${PB[@]}" test_meta.c "$SRC/nbl_meta.c" "$NL/proto_gen/nbl_mgmt.pb.c" \
+  "${NANOPB[@]}" "$NL/vendor/nanopb/pb_encode.c" -o "$OUT/test_meta"
+"$OUT/test_meta"
 
 if ! command -v "$CLANG" >/dev/null 2>&1; then
   echo "error: '$CLANG' not found. The fuzz targets and the regression replay need clang" \

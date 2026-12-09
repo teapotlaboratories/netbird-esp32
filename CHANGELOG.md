@@ -8,6 +8,12 @@ All notable changes to this project are documented here. The format follows
 
 ### Added
 
+- Peer metadata as the official client sends it (`CONFIG_NBL_META_DETAILS`, on by default): the
+  IPv4 addresses and MACs of the network interfaces, the chip as product name, Espressif as
+  manufacturer, the factory MAC as serial number, and settings flags that follow the build
+  (IPv6, routes, DNS, firewall, lazy connections). New addresses during a session go to
+  management with `SyncMeta` within 30 seconds. Network range posture checks now match the
+  device's LAN.
 - SSO login with the device flow (`CONFIG_NBL_SSO`, on by default), as `netbird login
   --use-device-auth`: a device without a setup key, or whose SSO login has expired, gets the
   identity provider from management, shows a URL and a code (log, `nbl_status_t.sso_url` and

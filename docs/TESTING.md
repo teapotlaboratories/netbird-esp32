@@ -60,6 +60,20 @@ To test:
 - [ ] A user pending approval or blocked; a token of another user for an existing peer.
 - [ ] Peer approval on, and the provider not reachable while the device waits.
 
+## Peer metadata (`CONFIG_NBL_META_DETAILS`)
+
+Tested on the test server: the stored metadata (address, MAC, serial, chip, manufacturer, flags);
+a network range posture check that allows the device's LAN, one that does not, and one that
+denies it; an interface added and removed at runtime (`SyncMeta` each time, the posture check
+followed).
+
+To test:
+- [ ] A real address change: a new DHCP lease, another access point, Ethernet.
+- [ ] The SoftAP of a routing peer in the list.
+- [ ] Builds without routing, client routes, DNS or the firewall: their flags in the dashboard.
+- [ ] The option off: no addresses or hardware details in the store.
+- [ ] A management server that does not answer `SyncMeta` (the device retries every 30 s).
+
 ## Direct connections (ICE, `CONFIG_NBL_DIRECT`)
 
 Tested: direct path through three NATs to the phone on mobile data (up 1.6 s after the answer);

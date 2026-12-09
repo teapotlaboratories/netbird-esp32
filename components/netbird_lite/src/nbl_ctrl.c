@@ -25,6 +25,7 @@
 #include "nbl_dns_esp.h"
 #include "nbl_fwd.h"
 #include "nbl_h2.h"
+#include "nbl_meta.h"
 #include "nbl_netmap.h"
 #include "nbl_relay.h"
 #if CONFIG_NBL_SSO
@@ -92,6 +93,8 @@ _Static_assert(NBL_NM_MAX_DROUTES <= NBL_WG_DGROUPS, "every domain route needs a
 #define OFFER_EVERY_US (15LL * 1000000)
 #define OFFER_MAX_SHIFT 3 /* unanswered offers back off 15, 30, 60, then every 120 s */
 #define PATH_MGMT "/management.ManagementService/"
+#define META_BUF 1024                 /* encoded Login/Sync request without the SSO token */
+#define META_CHECK_US (30LL * 1000000) /* how often tick() looks for new network addresses */
 #define PATH_SIGNAL "/signalexchange.SignalExchange/ConnectStream" /* receive only: the server never reads from it */
 #define PATH_SIGNAL_SEND "/signalexchange.SignalExchange/Send"   /* sending = one unary call per message */
 
@@ -214,6 +217,10 @@ static struct {
     int sig_open_port;
 
     peer_t peers[MAX_PEERS];
+    nbl_meta_addrs_t meta_addrs; /* network addresses in the metadata management has (or gets now) */
+    int64_t meta_check_us;       /* next look at the addresses (tick) */
+    bool meta_inflight;          /* SyncMeta call open */
+    bool meta_resend;            /* the last SyncMeta failed */
     uint32_t my_ip;
     uint8_t my_prefix;
     bool ip_set;
@@ -232,8 +239,9 @@ static struct {
     int n_cr_set;
     nbl_wg_dgroup_t dg_set[NBL_WG_DGROUPS]; /* domain routes and their routing peers in effect */
     int n_dg_set;
-    uint32_t dr_group[NBL_NM_MAX_DROUTES]; /* domain routes of the last map, for the log */
-    char dr_name[NBL_NM_MAX_DROUTES][64];
+    /* domain routes of the last map and those still in effect (dg_set), for the log */
+    uint32_t dr_group[NBL_NM_MAX_DROUTES + NBL_WG_DGROUPS];
+    char dr_name[NBL_NM_MAX_DROUTES + NBL_WG_DGROUPS][64];
     int n_dr;
     uint32_t cr_log_sig; /* what the last summary log said */
     char stun_host[HOST_CAP]; /* STUN server from management, "" = none */
@@ -392,6 +400,10 @@ static bool cb_enc_str(pb_ostream_t *s, const pb_field_t *f, void *const *arg)
 }
 
 
+/* PeerSystemMeta, sent with Login, Sync and SyncMeta. Management keeps the last one it got and
+ * shows it in the dashboard; posture checks read it. Upstream values for comparison:
+ * client/system/info_linux.go (DMI serial, product and vendor), network_addr.go (addresses of
+ * the interfaces that are up and have a MAC, "ip/len" and "aa:bb:.."), info.go (flags). */
 static void fill_meta(management_PeerSystemMeta *m)
 {
     memset(m, 0, sizeof(*m));
@@ -399,17 +411,44 @@ static void fill_meta(management_PeerSystemMeta *m)
     strlcpy(m->goOS, "freertos", sizeof(m->goOS));
     strlcpy(m->kernel, "esp-idf", sizeof(m->kernel));
     strlcpy(m->core, esp_get_idf_version(), sizeof(m->core));
-    esp_chip_info_t ci;
-    esp_chip_info(&ci);
-    const char *chip = ci.model == CHIP_ESP32S3 ? "esp32s3"
-                       : ci.model == CHIP_ESP32C6 ? "esp32c6"
-                       : ci.model == CHIP_ESP32   ? "esp32"
-                                                  : "esp32x";
-    strlcpy(m->platform, chip, sizeof(m->platform));
+    strlcpy(m->platform, CONFIG_IDF_TARGET, sizeof(m->platform));
     strlcpy(m->OS, "FreeRTOS", sizeof(m->OS));
     strlcpy(m->netbirdVersion, NBL_VERSION, sizeof(m->netbirdVersion));
     strlcpy(m->kernelVersion, esp_get_idf_version(), sizeof(m->kernelVersion));
     strlcpy(m->OSVersion, esp_get_idf_version(), sizeof(m->OSVersion));
+#if CONFIG_NBL_META_DETAILS
+    esp_chip_info_t ci;
+    esp_chip_info(&ci);
+    nbl_meta_product(m->sysProductName, sizeof(m->sysProductName), CONFIG_IDF_TARGET, ci.revision);
+    strlcpy(m->sysManufacturer, "Espressif", sizeof(m->sysManufacturer));
+    uint8_t mac[6];
+    if (esp_efuse_mac_get_default(mac) == ESP_OK) { /* the factory MAC: unique per chip */
+        snprintf(m->sysSerialNumber, sizeof(m->sysSerialNumber), "%02x%02x%02x%02x%02x%02x", mac[0], mac[1],
+                 mac[2], mac[3], mac[4], mac[5]);
+    }
+    nbl_wg_netif_addrs(&C.meta_addrs);
+    nbl_meta_set_addrs(m, &C.meta_addrs);
+#endif
+    /* What this build does, in the official client's terms. Not supported: Rosenpass, SSH, IPv6,
+     * remote jobs. */
+    m->has_flags = true;
+    management_Flags *f = &m->flags;
+    f->disableIPv6 = true;
+#if !CONFIG_NBL_CLIENT_ROUTES
+    f->disableClientRoutes = true;
+#endif
+#if !CONFIG_NBL_ROUTING
+    f->disableServerRoutes = true;
+#endif
+#if !CONFIG_NBL_DNS
+    f->disableDNS = true;
+#endif
+#if !CONFIG_NBL_ACL_ENFORCE
+    f->disableFirewall = true;
+#endif
+#if CONFIG_NBL_LAZY_ON
+    f->lazyConnectionEnabled = true; /* upstream: the local opt-in, not the account setting */
+#endif
 }
 
 /* Encrypted management envelope (EncryptedMessage): wgPubKey=1, body=2 */
@@ -590,7 +629,7 @@ static int mgmt_login(void)
         if (with_key) {
             strlcpy(req.setupKey, C.setup_key, sizeof(req.setupKey));
         }
-        size_t cap = 512;
+        size_t cap = META_BUF;
 #if CONFIG_NBL_SSO
         if (with_jwt) {
             req.jwtToken.funcs.encode = cb_enc_str;
@@ -1710,8 +1749,21 @@ static void croutes_apply(const nbl_netmap_t *nm)
         nopeer += !p;
         C.cr[C.n_cr++] = (nbl_cr_route_t){c->net, c->prefix, c->group, c->metric, p ? (int)(p - C.peers) : -1};
     }
-    /* domain routes: only if the routing peers resolve their domains (account setting) */
-    C.n_dr = 0;
+    /* domain routes: only if the routing peers resolve their domains (account setting). The names
+     * of those in effect stay until the new table is applied, for the "removed" log line. */
+    int keep = 0;
+    for (int i = 0; i < C.n_dr; i++) {
+        bool used = false;
+        for (int j = 0; j < C.n_dg_set && !used; j++) {
+            used = C.dg_set[j].group == C.dr_group[i];
+        }
+        if (used) {
+            C.dr_group[keep] = C.dr_group[i];
+            memmove(C.dr_name[keep], C.dr_name[i], sizeof(C.dr_name[0]));
+            keep++;
+        }
+    }
+    C.n_dr = keep;
     for (int i = 0; DROUTES && nm->droute_via_peer && i < nm->n_droutes; i++) {
         const nbl_nm_droute_t *d = &nm->droutes[i];
         const peer_t *p = peer_by_key(d->peer);
@@ -1721,7 +1773,7 @@ static void croutes_apply(const nbl_netmap_t *nm)
         for (int j = 0; j < C.n_dr && !known; j++) {
             known = C.dr_group[j] == d->group;
         }
-        if (!known) {
+        if (!known && C.n_dr < (int)(sizeof(C.dr_group) / sizeof(C.dr_group[0]))) {
             C.dr_group[C.n_dr] = d->group;
             snprintf(C.dr_name[C.n_dr], sizeof(C.dr_name[0]), "%.48s%s", nm->droute_pool + d->off,
                      d->n_dom > 1 ? " and more" : "");
@@ -2160,19 +2212,29 @@ static void sync_on_close(void *ctx, int st, const char *gm, uint32_t err)
     C.sync_closed = true;
 }
 
-static int mgmt_start_sync(void)
+/* SyncRequest and SyncMetaRequest: the same message (meta = 1), sealed for management */
+static uint8_t *meta_envelope(size_t *el)
 {
     management_SyncRequest req = management_SyncRequest_init_zero;
     req.has_meta = true;
     fill_meta(&req.meta);
-    uint8_t buf[512];
-    pb_ostream_t os = pb_ostream_from_buffer(buf, sizeof(buf));
-    if (!pb_encode(&os, management_SyncRequest_fields, &req)) {
-        return -1;
+    uint8_t *buf = malloc(META_BUF);
+    if (!buf) {
+        return NULL;
     }
+    pb_ostream_t os = pb_ostream_from_buffer(buf, META_BUF);
+    uint8_t *env = pb_encode(&os, management_SyncRequest_fields, &req) ? mgmt_envelope(buf, os.bytes_written, el)
+                                                                       : NULL;
+    free(buf);
+    return env;
+}
+
+static int mgmt_start_sync(void)
+{
     size_t el;
-    uint8_t *env = mgmt_envelope(buf, os.bytes_written, &el);
+    uint8_t *env = meta_envelope(&el);
     if (!env) {
+        set_err("%s", "Cannot start the sync stream");
         return -1;
     }
     nbl_stream_cb_t cb = {.on_msg = sync_on_msg, .on_close = sync_on_close};
@@ -2188,6 +2250,55 @@ static int mgmt_start_sync(void)
     }
     return rc;
 }
+
+#if CONFIG_NBL_META_DETAILS
+/* New network addresses during a session (DHCP, another access point): SyncMeta, as the
+ * official client sends new metadata. Management stores it and tells the other peers. */
+static void meta_on_close(void *ctx, int st, const char *gm, uint32_t err)
+{
+    (void)ctx;
+    (void)err;
+    C.meta_inflight = false;
+    C.meta_resend = st != 0;
+    if (st != 0) {
+        ESP_LOGW(TAG, "SyncMeta failed (grpc %d): %s", st, gm ? gm : "");
+    } else {
+        ESP_LOGI(TAG, "Metadata updated at management");
+    }
+}
+
+static void meta_service(int64_t now)
+{
+    if (C.meta_inflight || now < C.meta_check_us || !C.synced) {
+        return;
+    }
+    C.meta_check_us = now + META_CHECK_US;
+    nbl_meta_addrs_t cur;
+    nbl_wg_netif_addrs(&cur);
+    if (!C.meta_resend && nbl_meta_addrs_same(&cur, &C.meta_addrs)) {
+        return;
+    }
+    if (nbl_h2_free_streams(C.mgmt) < 1) {
+        return;
+    }
+    ESP_LOGI(TAG, "Network addresses changed (%d now), sending them to management", cur.n);
+    size_t el;
+    uint8_t *env = meta_envelope(&el); /* collects them again into C.meta_addrs */
+    if (!env) {
+        return;
+    }
+    nbl_stream_cb_t cb = {.on_close = meta_on_close};
+    nbl_stream_t *st = nbl_h2_call(C.mgmt, PATH_MGMT "SyncMeta", NULL, NULL, &cb, NULL);
+    if (st) {
+        nbl_h2_set_deadline(st, 15000);
+        if (nbl_h2_send(st, env, el, true) == 0) {
+            C.meta_inflight = true;
+        }
+    }
+    C.meta_resend = !C.meta_inflight;
+    free(env);
+}
+#endif
 
 /* ============================== Periodic tick ============================== */
 
@@ -2231,6 +2342,9 @@ static void tick(void)
         return;
     }
     C.last_tick_us = now;
+#if CONFIG_NBL_META_DETAILS
+    meta_service(now);
+#endif
 
     bool relay = nbl_relay_up();
     char inst[RELAY_ADDR_CAP + 1] = "";
@@ -2354,6 +2468,9 @@ static bool session(void)
     C.have_serial = false;
     C.sig_state = SIG_IDLE;
     C.sig_backoff_s = SIG_RETRY_MIN_S;
+    C.meta_inflight = false; /* a SyncMeta call ends with the connection */
+    C.meta_resend = false;
+    C.meta_check_us = esp_timer_get_time() + META_CHECK_US;
     set_state(NBL_CONNECTING);
     C.mgmt = nbl_h2_open(C.mgmt_host, C.mgmt_port, 15000);
     if (!C.mgmt) {

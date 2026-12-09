@@ -30,6 +30,20 @@ menu "netbird-lite"
             after that it shows a new code. The provider's certificate is checked against the
             certificate bundle. Without this option such a login ends in NBL_FATAL.
 
+    config NBL_META_DETAILS
+        bool "Report network addresses and hardware to management"
+        default y
+        help
+            Like the official client, send management the IPv4 addresses and MAC addresses of
+            the device's network interfaces (not the NetBird one), the chip as product name,
+            Espressif as manufacturer and the factory MAC as serial number. The dashboard shows
+            them, and posture checks of the type "peer network range" match these addresses
+            (besides the public address management sees). When the addresses change during a
+            session (DHCP, another access point), the device sends them again (SyncMeta,
+            checked every 30 seconds). Without this option the device reports only its name,
+            OS and versions. The settings flags (routes, DNS, firewall, lazy connections) are
+            reported either way.
+
     config NBL_MAX_PEERS
         int "Maximum number of remote peers"
         default 4

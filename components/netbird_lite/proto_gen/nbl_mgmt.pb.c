@@ -12,7 +12,13 @@ PB_BIND(management_Empty, management_Empty, AUTO)
 PB_BIND(management_ServerKeyResponse, management_ServerKeyResponse, AUTO)
 
 
-PB_BIND(management_PeerSystemMeta, management_PeerSystemMeta, AUTO)
+PB_BIND(management_PeerSystemMeta, management_PeerSystemMeta, 2)
+
+
+PB_BIND(management_NetworkAddress, management_NetworkAddress, AUTO)
+
+
+PB_BIND(management_Flags, management_Flags, AUTO)
 
 
 PB_BIND(management_LoginRequest, management_LoginRequest, 2)
@@ -24,7 +30,10 @@ PB_BIND(management_DeviceAuthorizationFlow, management_DeviceAuthorizationFlow, 
 PB_BIND(management_ProviderConfig, management_ProviderConfig, 2)
 
 
-PB_BIND(management_SyncRequest, management_SyncRequest, AUTO)
+PB_BIND(management_SyncRequest, management_SyncRequest, 2)
+
+
+PB_BIND(management_SyncMetaRequest, management_SyncMetaRequest, 2)
 
 
 PB_BIND(management_HostConfig, management_HostConfig, AUTO)

@@ -491,6 +491,30 @@ static void uplink_cb(void *a)
             snprintf(x->out, x->cap, "%c%c%u", n->name[0], n->name[1], (unsigned)n->num) < (int)x->cap;
 }
 
+/* Like the official client: interfaces that are up and have a MAC address (so not the WireGuard
+ * netif or loopback), IPv4 only. */
+static void addrs_cb(void *a)
+{
+    nbl_meta_addrs_t *l = a;
+    struct netif *n;
+    NETIF_FOREACH(n)
+    {
+        if (n == &s_netif || !netif_is_up(n) || n->hwaddr_len != 6) {
+            continue;
+        }
+        int plen = nbl_meta_prefix_len(ip4_addr_get_u32(netif_ip4_netmask(n)));
+        nbl_meta_addrs_add(l, ip4_addr_get_u32(netif_ip4_addr(n)), plen, n->hwaddr);
+    }
+}
+
+void nbl_wg_netif_addrs(nbl_meta_addrs_t *out)
+{
+    memset(out, 0, sizeof(*out));
+    if (tcpip_callback_wait(addrs_cb, out) != ERR_OK) {
+        out->n = 0;
+    }
+}
+
 bool nbl_wg_uplink_name(char *out, size_t cap)
 {
     if (!CROUTES || !out || cap < 4) {

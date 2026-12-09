@@ -31,7 +31,7 @@ the Apache-2.0 license in case it is useful to you too.
 
 | Part | Implementation | Purpose |
 |---|---|---|
-| Management | gRPC over HTTP/2 over TLS, payloads sealed with NaCl box | `GetServerKey`, `Login` with a setup key or an SSO token, `Sync` stream (network map, peers, firewall rules, relay tokens) |
+| Management | gRPC over HTTP/2 over TLS, payloads sealed with NaCl box | `GetServerKey`, `Login` with a setup key or an SSO token, `Sync` stream (network map, peers, firewall rules, relay tokens), `SyncMeta` |
 | Signal | gRPC, NaCl box | offer/answer with remote peers (`ConnectStream` to receive, unary `Send` to send) |
 | HTTP/2 | own minimal client (`nbl_h2p`, HPACK + Huffman, ~15 KB); nghttp2 selectable | RFC 9113 / RFC 7541 subset needed for gRPC |
 | Relay | WebSocket (RFC 6455) over TLS, NetBird relay protocol | carries the WireGuard packets; authenticated with the HMAC token from management |
@@ -42,6 +42,7 @@ the Apache-2.0 license in case it is useful to you too.
 | Routes | other peers' IPv4 network routes, lwIP route hook (`CONFIG_NBL_CLIENT_ROUTES`) | the device reaches a LAN behind another routing peer |
 | Domain routes | the routing peer's DNS forwarder, lwIP resolve and route hooks (`CONFIG_NBL_DOMAIN_ROUTES`) | `api.example.com` from the device goes through the routing peer of a route for `*.example.com` |
 | SSO login | OAuth 2.0 device authorization grant (RFC 8628) over HTTPS/1.1 (`CONFIG_NBL_SSO`) | a device without a setup key shows a URL and a code; a person confirms it with the identity provider |
+| Peer metadata | `PeerSystemMeta` with every login and sync, `SyncMeta` when the addresses change (`CONFIG_NBL_META_DETAILS`) | the dashboard shows the device's addresses, chip and settings; network range posture checks match its LAN |
 
 Once connected, the device has a normal lwIP interface with its NetBird address. Sockets,
 `esp_http_server`, MQTT clients and everything else work over it unchanged.
@@ -63,7 +64,8 @@ relay connection drops.
   client: the home relay is the first of management's relay URLs to accept a connection, and of
   two peers on different relays the one with the lower public key connects to the other's
   (`CONFIG_NBL_RELAY_CONNS`, default 2: home plus one).
-- IPv4 only. No SSH, Rosenpass, posture checks. DNS only for the device itself: NetBird names
+- IPv4 only. No SSH, Rosenpass. Posture checks only as far as management evaluates them from
+  what the device reports, see [Peer metadata](#peer-metadata). DNS only for the device itself: NetBird names
   resolve on the device and match-domain nameserver groups are used (see
   [NetBird names](#netbird-names)), but the device answers no DNS queries from other peers
   (only the forwarder of the domain routes it serves). Lazy connections as on the official
@@ -177,6 +179,7 @@ Kconfig (`idf.py menuconfig` -> *netbird-lite*):
 | `NBL_H2_LITE` / `NBL_H2_NGHTTP2` | lite | HTTP/2 implementation. nghttp2 needs `idf.py add-dependency "espressif/nghttp^1.65.0"` and costs about 70 KB more flash |
 | `NBL_MAX_PEERS` | 4 | remote peers (1-64), about 1.1 KB of RAM each; above 8 only with PSRAM (ESP32-S3 example: 32) |
 | `NBL_SSO` | y | [SSO login](#sso-login) with the device flow when there is no setup key or the SSO session expired; about 7 KB of flash |
+| `NBL_META_DETAILS` | y | report network addresses, MACs, chip and factory MAC to management, see [Peer metadata](#peer-metadata); about 1.5 KB of flash |
 | `NBL_DIRECT` | y | direct peer-to-peer connections (ICE over UDP); off: relay only |
 | `NBL_WG_PORT` | 51820 | UDP port for direct connections (WireGuard and STUN share it) |
 | `NBL_RELAY_CONNS` | 2 | relay server connections: home plus relays of peers (1-8); each extra one is opened only while needed, ~27 KB buffers + TLS + task (ESP32-S3 example: 4) |
@@ -344,6 +347,35 @@ A device can also register as a user's peer, without a setup key, as `netbird lo
   so use setup keys for those, or turn the expiration off for the peer in the dashboard.
 - The provider's certificate is checked against the certificate bundle, like management's. The
   token is only kept in RAM until management has it.
+
+## Peer metadata
+
+With every login and sync the device tells management what it is, as the official client does
+(`PeerSystemMeta`). Management stores it, shows it in the dashboard and evaluates posture
+checks with it:
+
+| Field | Value |
+|---|---|
+| Name, OS, versions | hostname, `FreeRTOS`, the ESP-IDF version, `0.85.0+netbird-lite.<version>` |
+| Network addresses | IPv4 address with prefix length and MAC of each interface that is up and has a MAC (station, SoftAP, Ethernet; not the NetBird one), e.g. `10.66.0.191/24`, `10:20:ba:4d:f8:e0` |
+| Product, manufacturer, serial | `ESP32-S3 rev 0.2`, `Espressif`, the factory MAC (`1020ba4df8e0`) |
+| Settings flags | IPv6 off; client routes, serving routes, DNS and firewall off when the build leaves them out; lazy connections on with `CONFIG_NBL_LAZY_ON` |
+
+The addresses, product, manufacturer and serial come with `CONFIG_NBL_META_DETAILS` (default
+on); without it the device reports only the first and last rows. When the addresses change
+during a session (a new DHCP lease, another access point, a SoftAP started), the device notices
+within 30 seconds and sends them again (`SyncMeta`); management applies its posture checks to
+them at once.
+
+Posture checks, as management evaluates them for this device:
+
+- **Peer network range**: matches the addresses above and the public address management sees.
+  Before this, only the public address was known, so a range for the device's LAN never matched.
+- **NetBird version**: compares `0.85.0` (the build suffix is ignored).
+- **OS version**: has no rule for FreeRTOS and lets the device pass.
+- **Location**: from the public address, on the server; nothing on the device.
+- **Process** and **certificate** checks: not supported; a policy with one of them excludes the
+  device.
 
 ## NetBird names
 

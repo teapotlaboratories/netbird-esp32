@@ -7,6 +7,7 @@
 #include <stdint.h>
 
 #include "esp_err.h"
+#include "nbl_meta.h"
 
 #ifdef __cplusplus
 extern "C" {
@@ -124,6 +125,10 @@ int nbl_wg_droute_count(void);
 /** lwIP name of the uplink interface ("st1") for SO_BINDTODEVICE, so that connections to the
  *  servers never follow these routes. false without CONFIG_NBL_CLIENT_ROUTES or an uplink. */
 bool nbl_wg_uplink_name(char *out, size_t cap);
+
+/** IPv4 addresses of the network interfaces with a MAC address (not the WireGuard one), sorted.
+ *  Blocks until the TCP/IP thread has run it. */
+void nbl_wg_netif_addrs(nbl_meta_addrs_t *out);
 
 typedef struct {
     uint32_t acl_drop, acl_pass; /* inbound packets dropped/passed by the firewall */

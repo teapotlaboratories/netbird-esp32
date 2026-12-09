@@ -26,6 +26,40 @@ message PeerSystemMeta {
   string uiVersion = 8;
   string kernelVersion = 9;
   string OSVersion = 10;
+  repeated NetworkAddress networkAddresses = 11;
+  string sysSerialNumber = 12;
+  string sysProductName = 13;
+  string sysManufacturer = 14;
+  // Environment (15), files (16), capabilities (18), syncMessageVersion (19), certificateProofs
+  // (20) and sysHardwareUUID (21) are not sent.
+  Flags flags = 17;
+}
+
+message NetworkAddress {
+  string netIP = 1;
+  string mac = 2;
+}
+
+// Settings of the peer, shown in the dashboard. Upstream also has serverVNCAllowed (18) and the
+// ML-KEM flags (19, 20).
+message Flags {
+  bool rosenpassEnabled = 1;
+  bool rosenpassPermissive = 2;
+  bool serverSSHAllowed = 3;
+  bool disableClientRoutes = 4;
+  bool disableServerRoutes = 5;
+  bool disableDNS = 6;
+  bool disableFirewall = 7;
+  bool blockLANAccess = 8;
+  bool blockInbound = 9;
+  bool lazyConnectionEnabled = 10;
+  bool enableSSHRoot = 11;
+  bool enableSSHSFTP = 12;
+  bool enableSSHLocalPortForwarding = 13;
+  bool enableSSHRemotePortForwarding = 14;
+  bool disableSSHAuth = 15;
+  bool disableIPv6 = 16;
+  bool remoteJobsAllowed = 17;
 }
 
 message LoginRequest {
@@ -54,6 +88,11 @@ message ProviderConfig {
 }
 
 message SyncRequest {
+  PeerSystemMeta meta = 1;
+}
+
+// SyncMeta: new metadata during a session (here: the network addresses changed).
+message SyncMetaRequest {
   PeerSystemMeta meta = 1;
 }
 
