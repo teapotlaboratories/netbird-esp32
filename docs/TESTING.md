@@ -92,7 +92,8 @@ routes refused; failover after 40 s, back to a better peer at once, to a peer th
 better by being direct after 30 s; the option off.
 
 To test:
-- [ ] The production firmware with the phone's exit node through the device again.
+- [x] The production firmware with the phone's exit node through the device, while it uses 4
+      routes of other peers on the production account (2026-12-09).
 - [ ] A routing peer on another network behind NAT (all test peers ran on the test VM).
 - [ ] A run of several hours with traffic through a route.
 - [ ] More than 3 routing peers, and the 16-network limit, on hardware.
