@@ -106,6 +106,12 @@ All notable changes to this project are documented here. The format follows
 
 ### Fixed
 
+- SSO: a token answer over 8 KB (tokens with many group claims) never completed the login; the
+  buffer is 16 KB now (PSRAM if there is some) and a larger answer is reported. The provider's
+  polling interval is kept above 60 s (RFC 8628), a 429 or a proxy's error page no longer
+  cancels the code, and the provider's raw answer and the token are wiped from RAM after use.
+- HTTPS requests (SSO, debug bundle upload) send the port in `Host` when it is not 443 (S3
+  presigned URLs sign it) and refuse URLs with spaces or control characters.
 - A routing peer that got its table slot after the network map (by an offer, or once a slot
   was free) was not used for its routes until the next map, and could lose the slot again;
   one still waiting now retries every 30 s. Exit nodes and routes the device does not use no

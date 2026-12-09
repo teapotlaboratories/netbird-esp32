@@ -407,7 +407,8 @@ int nbl_sso_parse_code(const char *js, size_t n, nbl_sso_code_t *c)
             return -1;
         }
     }
-    c->interval_s = nbl_json_int(js, n, "interval", &v) == 0 && v >= 1 && v <= 60 ? (int)v : 5;
+    /* RFC 8628 3.5: at least the provider's interval; 5 s if it gives none */
+    c->interval_s = nbl_json_int(js, n, "interval", &v) == 0 && v >= 1 ? (int)(v < 600 ? v : 600) : 5;
     c->expires_s = nbl_json_int(js, n, "expires_in", &v) == 0 && v >= 30 && v <= 86400 ? (int)v : 600;
     return 0;
 }

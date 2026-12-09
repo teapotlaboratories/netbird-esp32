@@ -370,14 +370,17 @@ A device can also register as a user's peer, without a setup key, as `netbird lo
   and confirm the code ABCD-EFGH` and shows both in `nbl_status_t` (`sso_url`, `sso_code`, state
   `NBL_SSO_WAIT`; the example's `/status` too).
 - A person opens the URL on a phone or computer, logs in and confirms the code. The device polls
-  the provider, sends the token to management once and is registered as that user's peer. A new
+  the provider, sends the token to management and is registered as that user's peer. A new
   code replaces an expired one until someone confirms it.
 - The device logs in with its key alone after that, also after a reboot, until the account's
   peer session expiration (24 h by default, Settings > Authentication) runs out. Management then
   ends the session and the device shows a new code: an unattended device needs a person again,
   so use setup keys for those, or turn the expiration off for the peer in the dashboard.
 - The provider's certificate is checked against the certificate bundle, like management's. The
-  token is only kept in RAM until management has it.
+  token is only kept in RAM until management has accepted it (it is sent again only if the
+  connection failed), and wiped then; so is the provider's raw answer. The provider's polling
+  interval is kept (RFC 8628), a busy provider (429) or a proxy's error page does not cancel
+  the code, and an answer over 16 KB (a token with many group claims) is reported as such.
 
 ## Peer metadata
 

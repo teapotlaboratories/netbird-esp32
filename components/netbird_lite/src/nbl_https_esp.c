@@ -48,7 +48,11 @@ int nbl_https(const char *method, const char *url, const char *hdrs, const char 
     char *head = NULL;
     esp_tls_t *tls = NULL;
     int status = -1;
-    if (!path || nbl_sso_url(url, host, sizeof(host), &port, path, pcap) < 0) {
+    bool clean = true; /* the URL goes into the request line: no header injection */
+    for (const char *c = url; *c && clean; c++) {
+        clean = (unsigned char)*c > 0x20 && *c != 0x7f;
+    }
+    if (!path || !clean || nbl_sso_url(url, host, sizeof(host), &port, path, pcap) < 0) {
         ESP_LOGE(TAG, "Unusable URL (https only) %.40s", url);
         goto out;
     }
@@ -57,9 +61,11 @@ int nbl_https(const char *method, const char *url, const char *hdrs, const char 
     if (!head) {
         goto out;
     }
+    char hostport[sizeof(host) + 8]; /* the port too unless 443: presigned S3 URLs sign it */
+    snprintf(hostport, sizeof(hostport), port == 443 ? "%s" : "%s:%d", host, port);
     int hl = snprintf(head, hcap, "%s %s HTTP/1.1\r\nHost: %s\r\nUser-Agent: netbird-lite/" NETBIRD_LITE_VERSION
                       "\r\n%sConnection: close\r\n",
-                      method, path, host, hdrs ? hdrs : "");
+                      method, path, hostport, hdrs ? hdrs : "");
     if (body && hl > 0 && (size_t)hl < hcap) {
         hl += snprintf(head + hl, hcap - (size_t)hl, "Content-Type: %s\r\nContent-Length: %u\r\n",
                        ctype ? ctype : "application/octet-stream", (unsigned)blen);
@@ -108,6 +114,10 @@ int nbl_https(const char *method, const char *url, const char *hdrs, const char 
             status = code;
             *rbody = resp + n;
             *rblen = 0;
+        } else if (code >= 200 && code <= 299) {
+            ESP_LOGW(TAG, "Answer from %s larger than %u bytes", host, (unsigned)cap - 1);
+            status = NBL_HTTPS_TOO_BIG;
+            goto out;
         }
     }
     if (status < 0) {

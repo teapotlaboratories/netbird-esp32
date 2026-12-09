@@ -143,8 +143,8 @@ _Static_assert(NBL_NM_MAX_DROUTES <= NBL_WG_DGROUPS, "every domain route needs a
 #define GRPC_PERMISSION_DENIED 7
 #define GRPC_NOT_FOUND 5
 
-#define SSO_BUF 8192        /* token endpoint answer: access, ID and refresh token */
-#define SSO_TOKEN_CAP 4096
+#define SSO_BUF 16384       /* token endpoint answer: access, ID and refresh token (groups claims) */
+#define SSO_TOKEN_CAP 8192
 #define SSO_LOGIN_EXPIRED "login has expired" /* management: "peer login has expired, ..." */
 
 typedef struct {
@@ -652,6 +652,9 @@ static int mgmt_device_flow(void)
 
 static void sso_jwt_drop(void)
 {
+    if (C.sso_jwt) {
+        memset(C.sso_jwt, 0, strlen(C.sso_jwt)); /* a bearer token: not left in freed heap */
+    }
     free(C.sso_jwt);
     C.sso_jwt = NULL;
 }
@@ -3493,7 +3496,8 @@ static void sso_err(const char *fmt, int hs, const char *a)
 static bool sso_run(void)
 {
     C.sso_needed = false;
-    char *buf = malloc(SSO_BUF), *tok = malloc(SSO_TOKEN_CAP), *form = malloc(512);
+    char *buf = heap_caps_malloc_prefer(SSO_BUF, 2, MALLOC_CAP_SPIRAM, MALLOC_CAP_8BIT);
+    char *tok = malloc(SSO_TOKEN_CAP), *form = malloc(512);
     nbl_sso_code_t *code = malloc(sizeof(*code));
     bool got = false;
     if (!buf || !tok || !form || !code) {
@@ -3526,8 +3530,17 @@ static bool sso_run(void)
         }
         while (sso_sleep(interval) && esp_timer_get_time() < end) {
             hs = nbl_sso_post(C.sso.token_ep, form, buf, SSO_BUF, &body, &bl);
+            if (hs == NBL_HTTPS_TOO_BIG) {
+                set_err("%s", "SSO: the identity provider's token answer is larger than 16 KB "
+                              "(a smaller scope or fewer claims are needed)");
+                goto out;
+            }
             if (hs < 0 || hs >= 500) {
                 continue; /* the provider is not reachable now: the code stays valid */
+            }
+            if (hs == 429) {
+                interval += 5; /* rate limited: as slow_down, the code stays valid */
+                continue;
             }
             char err[40];
             nbl_sso_poll_t r = nbl_sso_parse_token(body, bl, C.sso.use_id_token, tok, SSO_TOKEN_CAP, err,
@@ -3552,6 +3565,10 @@ static bool sso_run(void)
             if (r == NBL_SSO_EXPIRED) {
                 break;
             }
+            char oe[8];
+            if (hs != 200 && nbl_json_str(body, bl, "error", oe, sizeof(oe)) == -1) {
+                continue; /* not an OAuth answer (a proxy's error page): the code stays valid */
+            }
             sso_err("SSO: token request failed (HTTP %d, %.40s)", hs, err[0] ? err : "?");
             goto out;
         }
@@ -3560,6 +3577,9 @@ out:
     sso_show("", "");
     if (tok) {
         memset(tok, 0, SSO_TOKEN_CAP);
+    }
+    if (buf) {
+        memset(buf, 0, SSO_BUF); /* the raw answer: access, ID and refresh token */
     }
     free(buf);
     free(tok);
@@ -3613,6 +3633,9 @@ static void ctrl_task(void *arg)
         C.sig_inflight = false;
     }
     nbl_wg_set_croutes(NULL, 0); /* no routing peer is reachable any more */
+#if CONFIG_NBL_SSO
+    sso_jwt_drop(); /* a token kept for a retry */
+#endif
     set_state(NBL_IDLE);
     C.task = NULL;
     vTaskDelete(NULL);

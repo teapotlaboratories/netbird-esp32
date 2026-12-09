@@ -455,8 +455,9 @@ reference backend (`CONFIG_NBL_H2_NGHTTP2`).
   `Login` answers status 7 "peer login has expired, please log in once more". Peers added with a
   setup key never expire.
 - netbird-lite (`CONFIG_NBL_SSO`): device flow on "not registered" without a setup key and on
-  "login has expired"; the token is sent once and only kept in RAM. The requests to the provider
-  are HTTP/1.1 over TLS (`nbl_sso_esp.c`, certificate bundle, over the uplink); the management
+  "login has expired"; the token is only kept in RAM, sent again only after a failed connection
+  and wiped once management accepted it. The requests to the provider are HTTP/1.1 over TLS
+  (`nbl_https_esp.c`, certificate bundle, over the uplink); the management
   connection is closed while the device waits. A new code replaces an expired one.
 - Tested on the ESP32-S3 (2026-12-09) against the test server (embedded IdP): the device without
   setup key got "no peer auth method provided", showed a code 1 s later, and was registered as the

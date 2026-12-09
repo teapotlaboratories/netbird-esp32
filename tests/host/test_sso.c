@@ -111,6 +111,13 @@ static void test_oauth(void)
     const char *auth0 = "{\"device_code\":\"d\",\"user_code\":\"U\",\"verification_url\":\"https://a/activate\"}";
     CHECK(nbl_sso_parse_code(auth0, strlen(auth0), &c) == 0 && !strcmp(c.uri, "https://a/activate"));
     CHECK(c.interval_s == 5 && c.expires_s == 600);
+    /* RFC 8628 3.5: the provider's interval is kept (up to 600 s), not reset to 5 s */
+    const char *slow_iv = "{\"device_code\":\"d\",\"user_code\":\"U\",\"verification_uri\":\"https://a\",\"interval\":120}";
+    CHECK(nbl_sso_parse_code(slow_iv, strlen(slow_iv), &c) == 0 && c.interval_s == 120);
+    const char *huge_iv = "{\"device_code\":\"d\",\"user_code\":\"U\",\"verification_uri\":\"https://a\",\"interval\":99999}";
+    CHECK(nbl_sso_parse_code(huge_iv, strlen(huge_iv), &c) == 0 && c.interval_s == 600);
+    const char *zero_iv = "{\"device_code\":\"d\",\"user_code\":\"U\",\"verification_uri\":\"https://a\",\"interval\":0}";
+    CHECK(nbl_sso_parse_code(zero_iv, strlen(zero_iv), &c) == 0 && c.interval_s == 5);
     const char *nouri = "{\"device_code\":\"d\",\"user_code\":\"U\"}";
     CHECK(nbl_sso_parse_code(nouri, strlen(nouri), &c) == -1);
     const char *nocode = "{\"device_code\":\"\",\"user_code\":\"U\",\"verification_uri\":\"https://a\"}";
