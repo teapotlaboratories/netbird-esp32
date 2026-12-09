@@ -106,6 +106,8 @@ All notable changes to this project are documented here. The format follows
 
 ### Fixed
 
+- Example: `/events` could send bytes past its 4 KB buffer when the events held many characters
+  that need escaping; events that do not fit are left out now and the JSON stays whole.
 - SSO: a token answer over 8 KB (tokens with many group claims) never completed the login; the
   buffer is 16 KB now (PSRAM if there is some) and a larger answer is reported. The provider's
   polling interval is kept above 60 s (RFC 8628), a 429 or a proxy's error page no longer

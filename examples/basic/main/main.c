@@ -89,23 +89,27 @@ static esp_err_t events_get(httpd_req_t *req)
         return httpd_resp_send_500(req);
     }
     int n = nbl_get_events(ev, NBL_EVENT_HISTORY);
-    size_t o = (size_t)snprintf(buf, 4096, "[");
-    for (int i = 0; i < n && o < 3800; i++) {
+    const size_t cap = 4096; /* room is kept for the closing "]" */
+    size_t o = 0;
+    buf[o++] = '[';
+    for (int i = 0; i < n; i++) {
         char msg[200], um[200], meta[240];
         json_esc(msg, sizeof(msg), ev[i].message);
         json_esc(um, sizeof(um), ev[i].user_message);
         json_esc(meta, sizeof(meta), ev[i].meta);
-        o += (size_t)snprintf(buf + o, 4096 - o,
-                              "%s{\"seq\":%lu,\"id\":%d,\"severity\":\"%s\",\"category\":%d,\"uptime_s\":%lld,"
-                              "\"time\":%lld,\"message\":\"%s\",\"user_message\":\"%s\",\"meta\":\"%s\"}",
-                              i ? "," : "", (unsigned long)ev[i].seq, (int)ev[i].id, EV_SEV[ev[i].severity & 3],
-                              (int)ev[i].category, (long long)(ev[i].uptime_us / 1000000), (long long)ev[i].time, msg, um,
-                              meta);
+        size_t room = cap - o - 2;
+        int w = snprintf(buf + o, room, "%s{\"seq\":%lu,\"id\":%d,\"severity\":\"%s\",\"category\":%d,\"uptime_s\":%lld,"
+                         "\"time\":%lld,\"message\":\"%s\",\"user_message\":\"%s\",\"meta\":\"%s\"}",
+                         i ? "," : "", (unsigned long)ev[i].seq, (int)ev[i].id, EV_SEV[ev[i].severity & 3],
+                         (int)ev[i].category, (long long)(ev[i].uptime_us / 1000000), (long long)ev[i].time, msg, um,
+                         meta);
+        if (w < 0 || (size_t)w >= room) {
+            break; /* does not fit: the newer events are left out, the JSON stays whole */
+        }
+        o += (size_t)w;
     }
-    if (o < 4094) {
-        buf[o++] = ']';
-        buf[o] = 0;
-    }
+    buf[o++] = ']';
+    buf[o] = 0;
     httpd_resp_set_type(req, "application/json");
     esp_err_t r = httpd_resp_send(req, buf, (ssize_t)o);
     free(ev);
