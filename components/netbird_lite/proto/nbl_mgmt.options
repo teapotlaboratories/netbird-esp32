@@ -30,6 +30,7 @@ management.PeerConfig.address          type:FT_CALLBACK
 
 management.RemotePeerConfig.wgPubKey    type:FT_CALLBACK
 management.RemotePeerConfig.allowedIps  type:FT_CALLBACK
+management.RemotePeerConfig.agentVersion type:FT_CALLBACK
 
 management.FirewallRule.PeerIP          type:FT_CALLBACK
 management.FirewallRule.Port            type:FT_CALLBACK

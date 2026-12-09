@@ -59,12 +59,22 @@ message PeerConfig {
   // Domain routes: clients ask the routing peer's DNS forwarder (otherwise they resolve the
   // domains themselves, which netbird-lite does not do).
   bool RoutingPeerDnsResolutionEnabled = 5;
+  bool LazyConnectionEnabled = 6; // the account's lazy connection setting
   int32 mtu = 7;
 }
 
 message RemotePeerConfig {
   string wgPubKey = 1;
   repeated string allowedIps = 2;
+  string agentVersion = 5; // lazy connections need 0.45.0 or newer
+  LazyState lazyState = 6;
+}
+
+// Per-peer override of the account's lazy connection setting
+enum LazyState {
+  LazyStateDefault = 0;
+  LazyStateLazy = 1;
+  LazyStateEager = 2;
 }
 
 enum RuleProtocol {

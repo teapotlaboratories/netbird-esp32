@@ -53,6 +53,8 @@ extern err_t nbl_wg_transport_send(const ip_addr_t *ip, u16_t port, struct pbuf 
  * in a network routed through this peer. Both run in lwIP context. */
 extern struct wireguard_peer *nbl_wg_route_peer(struct wireguard_device *device, const ip4_addr_t *dest);
 extern bool nbl_wg_route_src_ok(struct wireguard_device *device, struct wireguard_peer *peer, const ip4_addr_t *src);
+/* NBL: activity of lazy connections (a data packet arrived from the peer) */
+extern void nbl_wg_rx_data(struct wireguard_device *device, struct wireguard_peer *peer, struct pbuf *p);
 
 #include <stdio.h> // TODO: Remove
 
@@ -358,6 +360,7 @@ static void wireguardif_process_data_message(struct wireguard_device *device, st
 
 								// 5. If the plaintext packet has not been dropped, it is inserted into the receive queue of the wg0 interface.
 								if (src_ok) {
+									nbl_wg_rx_data(device, peer, pbuf); /* NBL */
 									// Send packet to be process by LWIP
 									/* NBL: pass through netif->input (ACL filter) instead of calling ip_input directly */
 									(void)device->netif->input(pbuf, device->netif); /* the input function always takes ownership of the pbuf */

@@ -64,8 +64,9 @@ relay connection drops.
   (`CONFIG_NBL_RELAY_CONNS`, default 2: home plus one).
 - IPv4 only. No SSH, Rosenpass, posture checks. DNS only for the device itself: NetBird names
   resolve on the device and match-domain nameserver groups are used (see
-  [NetBird names](#netbird-names)), but the device answers no DNS queries from other peers. Lazy connections only in the passive role:
-  a peer that goes idle (`GO_IDLE`) is reconnected when either side has traffic. The device uses
+  [NetBird names](#netbird-names)), but the device answers no DNS queries from other peers
+  (only the forwarder of the domain routes it serves). Lazy connections as on the official
+  client, see [Lazy connections](#lazy-connections). The device uses
   other peers' IPv4 network routes and domain routes (see [Routes of other
   peers](#routes-of-other-peers)) but not their exit nodes; it can *serve* IPv4 network and
   domain routes itself, see
@@ -303,6 +304,22 @@ the device also uses other peers' domain routes, as the official client does:
 The device logs each domain route with its routing peer (`Domain route *.example.com via peer
 AbCdEfGh ...`); `nbl_status_t.domain_routes` and `domain_route_ips` count the routes and the
 addresses in use.
+
+## Lazy connections
+
+With lazy connections (an experimental account setting, off by default) a peer is connected
+only while there is traffic. netbird-lite follows the official client (`CONFIG_NBL_LAZY`: as
+the account and management say, always, or never):
+
+- A lazy peer starts idle: no offer, no session, no keepalives. The first packet for it (a
+  socket, a route through it, a DNS query to its forwarder) or an offer from it connects it.
+- After `CONFIG_NBL_LAZY_INACTIVITY_MIN` (15) minutes without data from the peer (keepalives do
+  not count, checked once a minute) the device closes the connection and tells the peer
+  (`GO_IDLE`). A peer that sends `GO_IDLE` itself is closed the same way.
+- The routing peers of one route wake and stay up together: when one connects the others do
+  too, and one is not closed while another is still active, so the route can fail over.
+- Peers older than NetBird 0.45.0, and peers management marks as permanent, always stay
+  connected. `nbl_status_t.peers_idle` counts the idle peers; `/status` shows it.
 
 ## NetBird names
 

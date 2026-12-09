@@ -865,6 +865,52 @@ static void test_fwd_dns(void)
     CHECK(nbl_dns_fwd_match("*.", "a") < 0);
 }
 
+/* Lazy connections: the account setting, the per-peer state and the peer's version */
+static void w_peer_lazy(buf_t *map, const char *key, const char *ip, const char *version, int state)
+{
+    buf_t m = {.n = 0};
+    w_str(&m, 1, key);
+    w_str(&m, 2, ip);
+    if (version) {
+        w_str(&m, 5, version);
+    }
+    if (state) {
+        w_int(&m, 6, (uint64_t)state);
+    }
+    w_msg(map, 3, &m);
+}
+
+static void test_lazy(void)
+{
+    CHECK(nbl_nm_lazy_supported("0.45.0") && nbl_nm_lazy_supported("0.85.0"));
+    CHECK(nbl_nm_lazy_supported("v0.45.1") && nbl_nm_lazy_supported("1.0.0") && nbl_nm_lazy_supported("0.45"));
+    CHECK(nbl_nm_lazy_supported("0.85.0+netbird-lite.0.3.0") && nbl_nm_lazy_supported("0.60.0-rc1"));
+    CHECK(nbl_nm_lazy_supported("development") && nbl_nm_lazy_supported("dev-abc") && nbl_nm_lazy_supported("ci-1"));
+    CHECK(!nbl_nm_lazy_supported("0.44.9") && !nbl_nm_lazy_supported("0.9.0") && !nbl_nm_lazy_supported(""));
+    CHECK(!nbl_nm_lazy_supported("a6c5960") && !nbl_nm_lazy_supported("x.y") && !nbl_nm_lazy_supported("0.45.0x"));
+    CHECK(!nbl_nm_lazy_supported("0.") && !nbl_nm_lazy_supported(".45") && !nbl_nm_lazy_supported("0.99999999999.0"));
+
+    static buf_t map, msg;
+    map.n = 0;
+    w_int(&map, 1, 9);
+    buf_t pc = {.n = 0};
+    w_str(&pc, 1, "100.64.0.1/16");
+    w_int(&pc, 6, 1); /* LazyConnectionEnabled */
+    w_msg(&map, 2, &pc);
+    w_peer_lazy(&map, KEY_A, "100.64.0.2/32", "0.85.0", 0);
+    w_peer_lazy(&map, KEY_B, "100.64.0.3/32", "0.40.0", 1);
+    w_peer_lazy(&map, KEY_C, "100.64.0.4/32", NULL, 2);
+    w_sync(&msg, &map);
+    CHECK(decode(&msg, 8) == 0);
+    CHECK(g_nm.lazy_enabled && g_nm.n_peers == 3);
+    CHECK(g_nm.peers[0].lazy_ok && g_nm.peers[0].lazy_state == 0);
+    CHECK(!g_nm.peers[1].lazy_ok && g_nm.peers[1].lazy_state == 1);
+    CHECK(!g_nm.peers[2].lazy_ok && g_nm.peers[2].lazy_state == 2);
+    w_map_head(&map, 10, "100.64.0.1/16");
+    w_sync(&msg, &map);
+    CHECK(decode(&msg, 8) == 0 && !g_nm.lazy_enabled);
+}
+
 static void test_droutes(void)
 {
     static buf_t map, msg;
@@ -1291,6 +1337,7 @@ int main(void)
     test_routes();
     test_croutes();
     test_droutes();
+    test_lazy();
     test_sdroutes();
     test_fwd_dns();
     test_dns();

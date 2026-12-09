@@ -32,7 +32,19 @@ To test:
 
 To test:
 - [ ] An account with lazy connections on: GO_IDLE from official clients and the reconnect on
-      traffic, over a long run.
+      traffic, over a long run (the passive role).
+
+## Lazy connections of our own (`CONFIG_NBL_LAZY`)
+
+Tested on the test server (threshold 2 minutes): peers start idle; an offer from a peer wakes
+it and the other routing peer of its route; closing after the threshold with GO_IDLE (the
+official clients show the device as Idle); waking by traffic from the device and from a peer.
+
+To test:
+- [ ] The default 15 minutes, over hours, with a peer that sends now and then.
+- [ ] A routing peer: traffic to its network or domain wakes it, failover to the other one.
+- [ ] `CONFIG_NBL_LAZY_ON` and `_OFF`, a peer older than 0.45.0, a per-peer state from management.
+- [ ] The production account (lazy connections off there: nothing must change).
 - [ ] Close to the 64-peer limit on hardware (memory, connection setup time).
 
 ## Direct connections (ICE, `CONFIG_NBL_DIRECT`)

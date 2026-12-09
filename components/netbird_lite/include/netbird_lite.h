@@ -17,8 +17,11 @@
 // domains are asked from the routing peer's DNS forwarder, and the addresses of the answer go
 // through that peer. Not used: exit nodes of other peers.
 //
-// Not included: TURN, SSH, Rosenpass, starting lazy connections of our own, IPv6, SSO login (setup
-// keys only).
+// Lazy connections (CONFIG_NBL_LAZY, the account's setting by default): lazy peers start idle,
+// connect on traffic from either side and are closed (GO_IDLE) after
+// CONFIG_NBL_LAZY_INACTIVITY_MIN without data from them.
+//
+// Not included: TURN, SSH, Rosenpass, IPv6, SSO login (setup keys only).
 //
 // Unattended devices: CONFIG_NBL_OFFLINE_REBOOT (off by default) restarts the chip after a long
 // time without a network map and home relay.
@@ -35,8 +38,7 @@
 //
 // Version: the device reports NetBird version 0.85.0 with the netbird-lite release as build
 // metadata ("0.85.0+netbird-lite.0.3.0"), so it receives port-range rules and no longer holds the
-// account's DNS forwarder port back. Peers may use lazy connections towards it (if the account
-// enables them): GO_IDLE drops the session, an offer from the peer or traffic for it reconnects.
+// account's DNS forwarder port back, and peers use lazy connections with it (0.45.0 or newer).
 // See NBL_VERSION in src/nbl_ctrl.c for every version gate.
 //
 // Inbound firewall: inbound ACCEPT and DROP rules are enforced; a rule that cannot be converted
@@ -91,6 +93,7 @@ typedef struct {
     int peers;             /* remote peers in the network map (at most CONFIG_NBL_MAX_PEERS) */
     int peers_up;          /* of those, peers with a valid WireGuard keypair */
     int peers_direct;      /* of those, peers on a direct path (CONFIG_NBL_DIRECT), not the relay */
+    int peers_idle;        /* peers with a lazy connection that is idle now (no session) */
     int acl_rules;         /* inbound firewall entries in effect */
     uint32_t relay_rx, relay_tx, relay_dropped, relay_reconnects; /* relay packet/connection counters */
     uint32_t acl_pass, acl_drop; /* inbound packets passed/dropped by the firewall */

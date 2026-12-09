@@ -144,7 +144,7 @@ are opt-in `PeerCapability` flags rather than version gates; netbird-lite sends 
 | Gate (NetBird v0.85.0) | Needs | Effect for netbird-lite |
 |---|---|---|
 | No duplicate deprecated `remotePeers` list | >= 0.29.3 | not sent (saves memory) |
-| Remote peers may use lazy connections to us | >= 0.45.0 | only if the account enables them (experimental, off by default). On `GO_IDLE` netbird-lite drops the session and stops offering; an offer from the peer, or traffic for it, reconnects |
+| Lazy connections with us | >= 0.45.0 | only if the account enables them (experimental, off by default). Both roles: see Lazy connections below |
 | Port ranges in firewall rules | >= 0.48.0 | delivered and enforced |
 | DNS forwarder port 22054 | **all** peers >= 0.59.0 | an older version on any peer keeps the whole account on 5353; this device no longer does |
 | Native SSH companion rule (22022) | >= 0.60.0 | only for peers with the SSH server flag: never added |
@@ -400,6 +400,37 @@ reference backend (`CONFIG_NBL_H2_NGHTTP2`).
   the apex nip.io with its addresses, foo.invalid (a second domain of the route) with NXDOMAIN.
   With access control groups and no policy no route rule arrived and the traffic was dropped;
   a policy for TCP 53 let TCP 53 through and dropped ping.
+
+## Lazy connections
+
+- Official client (`client/internal/conn_mgr.go`, `lazyconn/`): whether a peer is lazy comes
+  from a local override (`NB_LAZY_CONN`, MDM), else `RemotePeerConfig.lazyState` (6: 1 lazy, 2
+  permanent), else the account's `PeerConfig.LazyConnectionEnabled` (6). Peers whose
+  `agentVersion` (5) is below 0.45.0 (after a `v`/`a` prefix and before a `-`; `development`,
+  `dev-`, `ci-` count as new; commit hashes as old) get a permanent connection.
+- A lazy peer starts with an activity listener and no offer. Outgoing traffic, or any signal
+  message from the peer other than `GO_IDLE`, opens the connection. The inactivity manager
+  checks once a minute (userspace WireGuard only) when the last transport packet with data
+  arrived from the peer (keepalives are 32 bytes and do not count); after 15 minutes
+  (`NB_LAZY_CONN_INACTIVITY_THRESHOLD`, at least 1 minute) it closes the connection and sends
+  `GO_IDLE` (a signal message with only the body type). Routing peers of one HA route group are
+  opened together, and one is not closed while another of the group is active.
+- `GO_IDLE` received: a lazy peer is closed and its activity listener armed again. A permanent
+  peer ignores it on the official client; netbird-lite closes the session anyway (otherwise its
+  keepalives would wake the remote peer at once) and reconnects on traffic or an offer.
+- netbird-lite: `CONFIG_NBL_LAZY` (account, always, never) and
+  `CONFIG_NBL_LAZY_INACTIVITY_MIN`. Activity is recorded per WireGuard slot in the decrypt path
+  (data packets that pass cryptokey routing), except the replies to our own routing peer probe.
+  The wake on traffic is the existing one: the send fails without a session and flags the slot.
+  HA groups are the client route groups (same NetID). A change of the policy in a new network
+  map applies at once: a peer that becomes permanent is woken, one that becomes lazy gets the
+  full threshold from then.
+- Tested on the ESP32-S3 (2026-12-09) against the test server (lazy connections on, official
+  clients 0.85.0, threshold 2 minutes): both peers were added idle, without offers; an offer from
+  peer 1 connected it and also peer 2 (both route `*.sslip.io`); after 2.5 minutes without data
+  the device sent `GO_IDLE` to both, which then showed the device as Idle; a TCP connection from
+  the device to peer 1 woke both again within 100 ms; after the next close a ping from peer 1
+  woke the device's side (4 of 4 answered, the first after 291 ms).
 
 ## DNS (NetworkMap.DNSConfig)
 

@@ -51,9 +51,9 @@ static const char *TAG = "nbl";
  *   gate (upstream source)                                       needs          with 0.85.0+...
  *   skip the deprecated SyncResponse.remotePeers duplicate       >= 0.29.3      skipped (smaller sync)
  *     (management/internals/shared/grpc/conversion.go)
- *   remote peers may use lazy connections towards us             >= 0.45.0      yes, if the account
- *     (client/internal/lazyconn/support.go via conn_mgr.go;                     enables them: GO_IDLE
- *     experimental account setting, off by default)                            is handled (peer_go_idle)
+ *   lazy connections with us                                     >= 0.45.0      yes, if the account
+ *     (client/internal/lazyconn/support.go via conn_mgr.go;                     enables them: both roles
+ *     experimental account setting, off by default)                            (lazy_policy, lazy_tick)
  *   port ranges in firewall rules                                >= 0.48.0      yes (nbl_netmap parses
  *     (shared/management/types/firewall_helpers.go)                             PortInfo.range)
  *   DNS forwarder port 22054 for the whole account               all >= 0.59.0  no longer held back by
@@ -154,9 +154,13 @@ typedef struct {
     int ice_quick;       /* quick new sessions left after a lost direct path */
     int ice_quick_ms;
     int64_t cr_probe_us; /* last probe as a routing peer (croutes_tick()) */
+    bool lazy;           /* lazy connection by policy: starts idle, goes idle after
+                            CONFIG_NBL_LAZY_INACTIVITY_MIN without data from the peer */
 } peer_t;
 
 static void peer_go_idle(peer_t *p);
+static void peer_wake(peer_t *p);
+static void lazy_wake_group(peer_t *p);
 
 /* Signal connection, driven by sig_service() from the session loop. Callbacks only record
  * events; nothing blocks while the management connection has to answer keepalive pings. */
@@ -204,6 +208,8 @@ static struct {
     nbl_acl_rule_t *acl_pending; /* a rule set nbl_acl_set() refused, retried by tick() */
     int acl_pending_n;
     bool routing_warned; /* routes for this device seen without CONFIG_NBL_ROUTING (logged once) */
+    bool lazy_account;   /* the account's lazy connection setting (PeerConfig) */
+    int64_t lazy_check_us; /* last inactivity check */
     /* Routes of other peers (CONFIG_NBL_CLIENT_ROUTES): candidates from the last network map, the
      * chosen peers, and the table in effect in lwIP */
     nbl_cr_route_t cr[CR_CANDS]; /* domain routes too: network 0, prefix 0 */
@@ -591,6 +597,8 @@ static const char *body_name(signalexchange_Body_Type t)
         return "ANSWER";
     case signalexchange_Body_Type_CANDIDATE:
         return "CANDIDATE";
+    case signalexchange_Body_Type_GO_IDLE:
+        return "GO_IDLE";
     default:
         return "?";
     }
@@ -791,7 +799,8 @@ static void sig_on_msg(void *ctx, const uint8_t *msg, size_t len)
         p->remote_known = true;
         if (p->idle) {
             ESP_LOGI(TAG, "Peer %.8s is active again", key);
-            p->idle = false;
+            peer_wake(p);
+            lazy_wake_group(p);
         }
         /* The exchange is under way: an offer of ours now would make the peer renegotiate while
          * it sets up the relay path (after GO_IDLE that cost seconds). Offer again only if the
@@ -1081,6 +1090,112 @@ static void peer_remove(peer_t *p)
     memset(p, 0, sizeof(*p));
 }
 
+/* Lazy connections, as the official client decides (conn_mgr.go PeerLazyDefault): the local
+ * option wins, then the peer's own state from management, then the account setting; a peer older
+ * than 0.45.0 always gets a permanent connection. */
+static bool lazy_policy(const nbl_nm_peer_t *np)
+{
+#if CONFIG_NBL_LAZY_OFF
+    (void)np;
+    return false;
+#else
+    if (!np->lazy_ok) {
+        return false;
+    }
+#if CONFIG_NBL_LAZY_ON
+    return true;
+#else
+    return np->lazy_state == 1 || (np->lazy_state == 0 && C.lazy_account);
+#endif
+#endif
+}
+
+#ifndef CONFIG_NBL_LAZY_INACTIVITY_MIN
+#define CONFIG_NBL_LAZY_INACTIVITY_MIN 15 /* CONFIG_NBL_LAZY_OFF: no peer is lazy */
+#endif
+#define LAZY_CHECK_US (60 * 1000000LL) /* as the official inactivity manager */
+#define LAZY_INACTIVE_MS ((int32_t)CONFIG_NBL_LAZY_INACTIVITY_MIN * 60000)
+
+/* Whether peers k and j route the same network or domains (an HA group of the official client) */
+static bool same_route_group(int k, int j)
+{
+#if CROUTES
+    for (int a = 0; a < C.n_cr; a++) {
+        if (C.cr[a].peer != k) {
+            continue;
+        }
+        for (int b = 0; b < C.n_cr; b++) {
+            if (C.cr[b].peer == j && C.cr[b].group == C.cr[a].group) {
+                return true;
+            }
+        }
+    }
+#else
+    (void)k;
+    (void)j;
+#endif
+    return false;
+}
+
+static void peer_wake(peer_t *p)
+{
+    p->idle = false;
+    p->offers = 0;
+    nbl_wg_peer_mark_active(p->wg_slot);
+}
+
+/* A lazy peer becomes active: the other routing peers of its routes too, so that the route can
+ * fail over without waiting for a connection (manager.go activateHAGroupPeers). */
+static void lazy_wake_group(peer_t *p)
+{
+    int k = (int)(p - C.peers);
+    for (int j = 0; j < MAX_PEERS; j++) {
+        peer_t *q = &C.peers[j];
+        if (j != k && q->used && q->lazy && q->idle && same_route_group(k, j)) {
+            ESP_LOGI(TAG, "Peer %.8s woken with %.8s (same route)", q->key, p->key);
+            peer_wake(q);
+        }
+    }
+}
+
+/* Once a minute: lazy peers without data for the threshold are closed and told so (GO_IDLE),
+ * unless another routing peer of the same route is still active. */
+static void lazy_tick(int64_t now)
+{
+    if (now - C.lazy_check_us < LAZY_CHECK_US) {
+        return;
+    }
+    C.lazy_check_us = now;
+    bool inactive[MAX_PEERS] = {0};
+    for (int i = 0; i < MAX_PEERS; i++) {
+        peer_t *p = &C.peers[i];
+        inactive[i] = p->used && p->lazy && !p->idle && nbl_wg_peer_inactive_ms(p->wg_slot) > LAZY_INACTIVE_MS;
+    }
+    for (int i = 0; i < MAX_PEERS; i++) {
+        peer_t *p = &C.peers[i];
+        if (!inactive[i]) {
+            continue;
+        }
+        bool defer = false;
+        for (int j = 0; j < MAX_PEERS && !defer; j++) {
+            const peer_t *q = &C.peers[j];
+            defer = j != i && q->used && q->lazy && !q->idle && !inactive[j] && same_route_group(i, j);
+        }
+        if (defer) {
+            ESP_LOGD(TAG, "Peer %.8s inactive, kept for its route", p->key);
+            continue;
+        }
+        ESP_LOGI(TAG, "Peer %.8s inactive for %d min, closing the connection (lazy)", p->key,
+                 CONFIG_NBL_LAZY_INACTIVITY_MIN);
+        signalexchange_Body b = signalexchange_Body_init_zero;
+        b.type = signalexchange_Body_Type_GO_IDLE;
+        if (sig_send_pb(p, &b) < 0) {
+            ESP_LOGW(TAG, "GO_IDLE to %.8s not sent", p->key); /* closed here all the same */
+        }
+        peer_go_idle(p);
+    }
+}
+
 static void peer_add(const nbl_nm_peer_t *np)
 {
     int idx = -1;
@@ -1116,9 +1231,11 @@ static void peer_add(const nbl_nm_peer_t *np)
         memset(p, 0, sizeof(*p));
         return;
     }
+    p->lazy = lazy_policy(np);
+    p->idle = p->lazy; /* no offer until there is traffic, or the peer offers */
     char ipbuf[16];
     inet_ntop(AF_INET, &p->ip4, ipbuf, sizeof(ipbuf));
-    ESP_LOGI(TAG, "Peer %.8s added (%s)", p->key, ipbuf);
+    ESP_LOGI(TAG, "Peer %.8s added (%s)%s", p->key, ipbuf, p->lazy ? ", lazy" : "");
 }
 
 /* The overlay address of a known peer changed: its WireGuard peer is re-added with the new
@@ -1525,6 +1642,7 @@ static void apply_map(const nbl_netmap_t *nm)
     }
     C.have_serial = true;
     C.serial = nm->serial;
+    C.lazy_account = nm->lazy_enabled;
 
     for (int i = 0; i < MAX_PEERS; i++) {
         peer_t *p = &C.peers[i];
@@ -1540,8 +1658,23 @@ static void apply_map(const nbl_netmap_t *nm)
         }
         if (!np) {
             peer_remove(p);
-        } else if (np->ip4 != p->ip4) {
+            continue;
+        }
+        if (np->ip4 != p->ip4) {
             peer_readd(p, np->ip4);
+            if (!p->used) {
+                continue;
+            }
+        }
+        bool lazy = lazy_policy(np);
+        if (lazy != p->lazy) {
+            ESP_LOGI(TAG, "Peer %.8s: %s connection", p->key, lazy ? "lazy" : "permanent");
+            p->lazy = lazy;
+            if (lazy) {
+                nbl_wg_peer_mark_active(p->wg_slot); /* the full threshold from now */
+            } else if (p->idle) {
+                peer_wake(p); /* permanent: connect now */
+            }
         }
     }
     for (int j = 0; j < nm->n_peers; j++) {
@@ -1990,8 +2123,8 @@ static void tick(void)
         }
         if (nbl_wg_take_wanted(p->wg_slot) && p->idle) {
             ESP_LOGI(TAG, "Traffic for idle peer %.8s, reconnecting", p->key);
-            p->idle = false;
-            p->offers = 0;
+            peer_wake(p);
+            lazy_wake_group(p);
         }
         if (p->idle) {
             continue;
@@ -2013,6 +2146,12 @@ static void tick(void)
         }
     }
     C.st.peers_up = up;
+    lazy_tick(now);
+    int idle = 0;
+    for (int i = 0; i < MAX_PEERS; i++) {
+        idle += C.peers[i].used && C.peers[i].idle;
+    }
+    C.st.peers_idle = idle;
     C.st.peers_direct = ice_poll(now);
     croutes_tick(now);
     C.st.relay_up = relay;

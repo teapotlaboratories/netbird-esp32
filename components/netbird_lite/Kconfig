@@ -30,6 +30,42 @@ menu "netbird-lite"
             the log; the first ones the server lists are kept. A routing peer needs one
             entry per client that uses its routes.
 
+    choice NBL_LAZY
+        prompt "Lazy connections"
+        default NBL_LAZY_ACCOUNT
+        help
+            With lazy connections a peer is connected only when there is traffic for it, from
+            either side, and closed again after CONFIG_NBL_LAZY_INACTIVITY_MIN without data
+            from it (the remote peer is told with GO_IDLE). Peers older than NetBird 0.45.0
+            always get a permanent connection. Lazy connections save the keepalives, the
+            relay traffic and the session of peers the device rarely talks to.
+
+        config NBL_LAZY_ACCOUNT
+            bool "As the account and management say"
+            help
+                The account's setting (Settings > Networks > Lazy connections, experimental,
+                off by default), unless management marks a peer lazy or permanent itself, as
+                the official client does.
+
+        config NBL_LAZY_ON
+            bool "Always"
+
+        config NBL_LAZY_OFF
+            bool "Never"
+            help
+                Every peer is connected permanently. A remote peer that closes a lazy
+                connection to the device (GO_IDLE) still does so.
+    endchoice
+
+    config NBL_LAZY_INACTIVITY_MIN
+        int "Minutes without data before a lazy connection is closed"
+        depends on !NBL_LAZY_OFF
+        default 15
+        range 1 1440
+        help
+            The official client's default is 15 minutes (NB_LAZY_CONN_INACTIVITY_THRESHOLD).
+            Checked once a minute. Keepalives do not count as data.
+
     config NBL_MAX_RULES
         int "Maximum number of inbound firewall rules"
         default 32

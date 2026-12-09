@@ -125,6 +125,8 @@ static _Atomic uint32_t s_rx_max; /* longest accepted relay packet; 0 = no inter
  * without a session (read by the control task): wireguard-lwip keeps its lookup private. */
 static uint32_t s_slot_ip[WIREGUARD_MAX_PEERS], s_slot_mask[WIREGUARD_MAX_PEERS];
 static _Atomic uint64_t s_wanted;
+/* Lazy connections: when a data packet last arrived from each slot (wireguard_sys_now(), ms) */
+static volatile uint32_t s_last_data[WIREGUARD_MAX_PEERS];
 _Static_assert(WIREGUARD_MAX_PEERS <= 64, "s_wanted holds one bit per WireGuard slot");
 static atomic_size_t s_rx_queued; /* bytes queued for the TCP/IP thread */
 
@@ -217,6 +219,43 @@ struct wireguard_peer *nbl_wg_route_peer(struct wireguard_device *device, const 
     (void)device;
     (void)slot;
     return NULL;
+}
+
+/* A decrypted data packet from a peer (lwIP context): the activity of lazy connections, as the
+ * official client counts it (data received, keepalives not). The replies to our own routing peer
+ * probe do not count, or a probed peer would never go idle. */
+void nbl_wg_rx_data(struct wireguard_device *device, struct wireguard_peer *peer, struct pbuf *p)
+{
+    int slot = wireguard_peer_index(device, peer);
+    if (slot < 0 || slot >= WIREGUARD_MAX_PEERS) {
+        return;
+    }
+    uint8_t h[24];
+    if (pbuf_copy_partial(p, h, sizeof(h), 0) == sizeof(h) && (h[0] >> 4) == 4 && h[9] == IP_PROTO_ICMP) {
+        size_t ihl = (size_t)(h[0] & 0x0f) * 4;
+        uint8_t icmp[6];
+        if (pbuf_copy_partial(p, icmp, sizeof(icmp), (u16_t)ihl) == sizeof(icmp) && icmp[0] == ICMP_ER &&
+            icmp[4] == 0x4e && icmp[5] == 0x42) {
+            return;
+        }
+    }
+    s_last_data[slot] = wireguard_sys_now();
+}
+
+int32_t nbl_wg_peer_inactive_ms(int slot)
+{
+    if (slot < 0 || slot >= WIREGUARD_MAX_PEERS) {
+        return -1;
+    }
+    uint32_t d = wireguard_sys_now() - s_last_data[slot];
+    return d > INT32_MAX ? INT32_MAX : (int32_t)d;
+}
+
+void nbl_wg_peer_mark_active(int slot)
+{
+    if (slot >= 0 && slot < WIREGUARD_MAX_PEERS) {
+        s_last_data[slot] = wireguard_sys_now();
+    }
 }
 
 bool nbl_wg_route_src_ok(struct wireguard_device *device, struct wireguard_peer *peer, const ip4_addr_t *src)
@@ -978,6 +1017,7 @@ static void add_peer_cb(void *a)
             s_slot_mask[idx] = m ? m : 0xffffffffu; /* a 0/0 peer is not used here */
             s_slot_ip[idx] = x->ip & s_slot_mask[idx];
             atomic_fetch_and(&s_wanted, ~(1ULL << idx));
+            s_last_data[idx] = wireguard_sys_now(); /* a new peer counts as active from now */
         }
     }
 }

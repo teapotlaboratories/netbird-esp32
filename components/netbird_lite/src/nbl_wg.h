@@ -34,6 +34,11 @@ bool nbl_wg_peer_up(int slot);
  *  or before the first one. A session alone stays valid for minutes after the peer went away, and
  *  an idle peer may send nothing: WireGuard skips its own keepalive while ours arrive. */
 int32_t nbl_wg_peer_quiet_ms(int slot);
+/** Lazy connections: milliseconds since the last data packet from the slot's peer (keepalives and
+ *  replies to nbl_wg_probe() not counted), or since the slot was added or marked active. */
+int32_t nbl_wg_peer_inactive_ms(int slot);
+/** Counts as activity now (the connection was just woken). */
+void nbl_wg_peer_mark_active(int slot);
 /** Sends an ICMP echo through the tunnel to the peer's overlay address: its WireGuard answers within
  *  10 s (passive keepalive) even if its firewall drops the echo. Without a session it is dropped and
  *  flags the slot as wanted (nbl_wg_take_wanted()). Thread-safe, does not block. */

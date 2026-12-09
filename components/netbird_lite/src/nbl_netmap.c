@@ -146,7 +146,46 @@ typedef struct {
     nbl_pb_str_t key_arg;
     uint32_t ip4;
     bool have_ip;
+    char version[40];
+    nbl_pb_str_t version_arg;
 } peer_ctx_t;
+
+bool nbl_nm_lazy_supported(const char *v)
+{
+    if (!strncmp(v, "development", 11) || !strncmp(v, "ci-", 3) || !strncmp(v, "dev-", 4)) {
+        return true;
+    }
+    if (!strchr(v, '.')) {
+        return false; /* commit hashes */
+    }
+    if (*v == 'v' || *v == 'a') {
+        v++;
+    }
+    /* up to the first '-' (pre-release); '+' starts build metadata */
+    unsigned part[3] = {0, 0, 0};
+    int n = 0;
+    while (n < 3) {
+        if (*v < '0' || *v > '9') {
+            return false;
+        }
+        unsigned x = 0;
+        while (*v >= '0' && *v <= '9') {
+            x = x * 10 + (unsigned)(*v++ - '0');
+            if (x > 100000) {
+                return false;
+            }
+        }
+        part[n++] = x;
+        if (*v != '.') {
+            break;
+        }
+        v++;
+    }
+    if (*v && *v != '-' && *v != '+') {
+        return false;
+    }
+    return part[0] > 0 || part[1] >= 45;
+}
 
 /* RemotePeerConfig.allowedIps: the peer's own address is the first IPv4 /32 (the server lists it
  * first, IPv6 follows); everything else is skipped. */
@@ -186,6 +225,9 @@ static bool cb_remote_peer(pb_istream_t *s, const pb_field_t *f, void **arg)
     rp.wgPubKey.arg = &pc.key_arg;
     rp.allowedIps.funcs.decode = cb_allowed_ip;
     rp.allowedIps.arg = &pc;
+    pc.version_arg = (nbl_pb_str_t){pc.version, sizeof(pc.version), false, false};
+    rp.agentVersion.funcs.decode = nbl_pb_decode_str;
+    rp.agentVersion.arg = &pc.version_arg;
     if (!pb_decode(s, management_RemotePeerConfig_fields, &rp)) {
         nm->peers_total++;
         nm->peers_unusable++;
@@ -208,6 +250,8 @@ static bool cb_remote_peer(pb_istream_t *s, const pb_field_t *f, void **arg)
         nbl_nm_peer_t *p = &nm->peers[nm->n_peers++];
         memcpy(p->key, pc.key, sizeof(p->key));
         p->ip4 = pc.ip4;
+        p->lazy_state = rp.lazyState >= 0 && rp.lazyState <= 2 ? (uint8_t)rp.lazyState : 0;
+        p->lazy_ok = !pc.version_arg.bad && nbl_nm_lazy_supported(pc.version);
     }
     return true;
 }
@@ -1104,6 +1148,7 @@ int nbl_netmap_decode(const uint8_t *buf, size_t len, nbl_netmap_t *nm)
         int64_t fp = r.NetworkMap.DNSConfig.ForwarderPort;
         nm->dns_fwd_port = fp > 0 && fp < 65536 ? (uint16_t)fp : 5353;
         nm->droute_via_peer = r.NetworkMap.peerConfig.RoutingPeerDnsResolutionEnabled;
+        nm->lazy_enabled = r.NetworkMap.peerConfig.LazyConnectionEnabled;
     }
     if (!nm->dns_enabled) {
         /* DNS management disabled for this peer: the official client then serves no names */

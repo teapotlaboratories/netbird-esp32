@@ -8,6 +8,12 @@ All notable changes to this project are documented here. The format follows
 
 ### Added
 
+- Lazy connections of our own (`CONFIG_NBL_LAZY`, as the account says by default): lazy peers
+  start idle and connect on the first packet from either side; after
+  `CONFIG_NBL_LAZY_INACTIVITY_MIN` (15) minutes without data the device closes the connection
+  and sends `GO_IDLE`. Routing peers of one route wake and stay up together; peers older than
+  0.45.0 and peers management marks permanent stay connected. `nbl_status_t.peers_idle`;
+  `/status` shows it.
 - Serving domain routes (`CONFIG_NBL_ROUTING`): the device answers other peers' DNS queries for
   the route's domains on its NetBird address (the forwarder port the server sends) and forwards
   their traffic only to the addresses it handed out (`CONFIG_NBL_MAX_FWD_DOMAIN_IPS`, 64), with

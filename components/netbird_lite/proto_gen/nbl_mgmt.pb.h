@@ -10,6 +10,13 @@
 #endif
 
 /* Enum definitions */
+/* Per-peer override of the account's lazy connection setting */
+typedef enum _management_LazyState {
+    management_LazyState_LazyStateDefault = 0,
+    management_LazyState_LazyStateLazy = 1,
+    management_LazyState_LazyStateEager = 2
+} management_LazyState;
+
 typedef enum _management_RuleProtocol {
     management_RuleProtocol_RP_UNKNOWN = 0,
     management_RuleProtocol_RP_ALL = 1,
@@ -87,12 +94,15 @@ typedef struct _management_PeerConfig {
     /* Domain routes: clients ask the routing peer's DNS forwarder (otherwise they resolve the
  domains themselves, which netbird-lite does not do). */
     bool RoutingPeerDnsResolutionEnabled;
+    bool LazyConnectionEnabled; /* the account's lazy connection setting */
     int32_t mtu;
 } management_PeerConfig;
 
 typedef struct _management_RemotePeerConfig {
     pb_callback_t wgPubKey;
     pb_callback_t allowedIps;
+    pb_callback_t agentVersion; /* lazy connections need 0.45.0 or newer */
+    management_LazyState lazyState;
 } management_RemotePeerConfig;
 
 typedef struct _management_PortRange {
@@ -217,6 +227,10 @@ extern "C" {
 #endif
 
 /* Helper constants for enums */
+#define _management_LazyState_MIN management_LazyState_LazyStateDefault
+#define _management_LazyState_MAX management_LazyState_LazyStateEager
+#define _management_LazyState_ARRAYSIZE ((management_LazyState)(management_LazyState_LazyStateEager+1))
+
 #define _management_RuleProtocol_MIN management_RuleProtocol_RP_UNKNOWN
 #define _management_RuleProtocol_MAX management_RuleProtocol_RP_CUSTOM
 #define _management_RuleProtocol_ARRAYSIZE ((management_RuleProtocol)(management_RuleProtocol_RP_CUSTOM+1))
@@ -238,6 +252,7 @@ extern "C" {
 
 
 
+#define management_RemotePeerConfig_lazyState_ENUMTYPE management_LazyState
 
 
 
@@ -267,8 +282,8 @@ extern "C" {
 #define management_HostConfig_init_default       {{{NULL}, NULL}, 0}
 #define management_RelayConfig_init_default      {{{NULL}, NULL}, {{NULL}, NULL}, {{NULL}, NULL}}
 #define management_NetbirdConfig_init_default    {{{NULL}, NULL}, false, management_HostConfig_init_default, false, management_RelayConfig_init_default}
-#define management_PeerConfig_init_default       {{{NULL}, NULL}, 0, 0}
-#define management_RemotePeerConfig_init_default {{{NULL}, NULL}, {{NULL}, NULL}}
+#define management_PeerConfig_init_default       {{{NULL}, NULL}, 0, 0, 0}
+#define management_RemotePeerConfig_init_default {{{NULL}, NULL}, {{NULL}, NULL}, {{NULL}, NULL}, _management_LazyState_MIN}
 #define management_PortRange_init_default        {0, 0}
 #define management_PortInfo_init_default         {0, {0}}
 #define management_FirewallRule_init_default     {{{NULL}, NULL}, _management_RuleDirection_MIN, _management_RuleAction_MIN, _management_RuleProtocol_MIN, {{NULL}, NULL}, false, management_PortInfo_init_default, 0, {{NULL}, NULL}}
@@ -290,8 +305,8 @@ extern "C" {
 #define management_HostConfig_init_zero          {{{NULL}, NULL}, 0}
 #define management_RelayConfig_init_zero         {{{NULL}, NULL}, {{NULL}, NULL}, {{NULL}, NULL}}
 #define management_NetbirdConfig_init_zero       {{{NULL}, NULL}, false, management_HostConfig_init_zero, false, management_RelayConfig_init_zero}
-#define management_PeerConfig_init_zero          {{{NULL}, NULL}, 0, 0}
-#define management_RemotePeerConfig_init_zero    {{{NULL}, NULL}, {{NULL}, NULL}}
+#define management_PeerConfig_init_zero          {{{NULL}, NULL}, 0, 0, 0}
+#define management_RemotePeerConfig_init_zero    {{{NULL}, NULL}, {{NULL}, NULL}, {{NULL}, NULL}, _management_LazyState_MIN}
 #define management_PortRange_init_zero           {0, 0}
 #define management_PortInfo_init_zero            {0, {0}}
 #define management_FirewallRule_init_zero        {{{NULL}, NULL}, _management_RuleDirection_MIN, _management_RuleAction_MIN, _management_RuleProtocol_MIN, {{NULL}, NULL}, false, management_PortInfo_init_zero, 0, {{NULL}, NULL}}
@@ -332,9 +347,12 @@ extern "C" {
 #define management_NetbirdConfig_relay_tag       4
 #define management_PeerConfig_address_tag        1
 #define management_PeerConfig_RoutingPeerDnsResolutionEnabled_tag 5
+#define management_PeerConfig_LazyConnectionEnabled_tag 6
 #define management_PeerConfig_mtu_tag            7
 #define management_RemotePeerConfig_wgPubKey_tag 1
 #define management_RemotePeerConfig_allowedIps_tag 2
+#define management_RemotePeerConfig_agentVersion_tag 5
+#define management_RemotePeerConfig_lazyState_tag 6
 #define management_PortRange_start_tag           1
 #define management_PortRange_end_tag             2
 #define management_PortInfo_port_tag             1
@@ -463,13 +481,16 @@ X(a, STATIC,   OPTIONAL, MESSAGE,  relay,             4)
 #define management_PeerConfig_FIELDLIST(X, a) \
 X(a, CALLBACK, SINGULAR, STRING,   address,           1) \
 X(a, STATIC,   SINGULAR, BOOL,     RoutingPeerDnsResolutionEnabled,   5) \
+X(a, STATIC,   SINGULAR, BOOL,     LazyConnectionEnabled,   6) \
 X(a, STATIC,   SINGULAR, INT32,    mtu,               7)
 #define management_PeerConfig_CALLBACK pb_default_field_callback
 #define management_PeerConfig_DEFAULT NULL
 
 #define management_RemotePeerConfig_FIELDLIST(X, a) \
 X(a, CALLBACK, SINGULAR, STRING,   wgPubKey,          1) \
-X(a, CALLBACK, REPEATED, STRING,   allowedIps,        2)
+X(a, CALLBACK, REPEATED, STRING,   allowedIps,        2) \
+X(a, CALLBACK, SINGULAR, STRING,   agentVersion,      5) \
+X(a, STATIC,   SINGULAR, UENUM,    lazyState,         6)
 #define management_RemotePeerConfig_CALLBACK pb_default_field_callback
 #define management_RemotePeerConfig_DEFAULT NULL
 

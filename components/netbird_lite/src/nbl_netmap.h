@@ -67,6 +67,8 @@ typedef struct {
 typedef struct {
     char key[NBL_NM_KEY_CAP];
     uint32_t ip4; /* overlay address (network byte order): the first IPv4 /32 in allowedIps */
+    uint8_t lazy_state; /* RemotePeerConfig.lazyState: 0 the account's setting, 1 lazy, 2 never */
+    bool lazy_ok;       /* its version supports lazy connections (0.45.0 or newer) */
 } nbl_nm_peer_t;
 
 /* A route served by another peer, IPv4 network routes only (not checked further here: see
@@ -159,6 +161,7 @@ typedef struct {
     char droute_pool[NBL_NM_DROUTE_POOL];
     size_t droute_pool_len;
     bool droute_via_peer;    /* PeerConfig.RoutingPeerDnsResolutionEnabled */
+    bool lazy_enabled;       /* PeerConfig.LazyConnectionEnabled: the account's lazy setting */
     /* Route firewall rules (forwarded traffic), with the same fail-closed rules as above: */
     int n_route_rules;      /* entries in route_rules[] */
     int rfw_total;
@@ -196,6 +199,10 @@ typedef struct {
  *  (accumulate nbl_nm_dom_set_add() from 0 over the domains, then nbl_nm_dom_set_end()). */
 uint32_t nbl_nm_dom_set_add(uint32_t acc, const char *domain, size_t len);
 uint32_t nbl_nm_dom_set_end(uint32_t acc);
+
+/** Whether a peer of this NetBird version takes part in lazy connections, as the official
+ *  client's lazyconn.IsSupported(): 0.45.0 or newer, or a development build. */
+bool nbl_nm_lazy_supported(const char *version);
 
 int nbl_netmap_decode(const uint8_t *buf, size_t len, nbl_netmap_t *nm);
 
