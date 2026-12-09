@@ -106,13 +106,16 @@ message FirewallRule {
   repeated bytes sourcePrefixes = 9;
 }
 
-// Routes: netbird-lite only reads the routes it serves itself (Peer == own key), to act as a
-// routing peer (CONFIG_NBL_ROUTING). NetworkType: 1 IPv4, 2 IPv6, 3 domain.
+// Routes: the ones this device serves (Peer == own key, CONFIG_NBL_ROUTING) and those of other
+// peers that it uses (CONFIG_NBL_CLIENT_ROUTES). NetworkType: 1 IPv4, 2 IPv6, 3 domain.
+// Routes with the same NetID and Network are one network with several routing peers.
 message Route {
   string Network = 2;
   int64 NetworkType = 3;
   string Peer = 4;
+  int64 Metric = 5;
   bool Masquerade = 6;
+  string NetID = 7;
 }
 
 // Firewall rule for traffic forwarded by a routing peer (sent to the routing peer only).

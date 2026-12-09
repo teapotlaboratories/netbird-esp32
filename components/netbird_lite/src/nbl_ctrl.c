@@ -20,6 +20,7 @@
 #include "freertos/semphr.h"
 #include "freertos/task.h"
 #include "netbird_lite.h"
+#include "nbl_croute.h"
 #include "nbl_crypto.h"
 #include "nbl_dns_esp.h"
 #include "nbl_h2.h"
@@ -69,6 +70,14 @@ static const char *TAG = "nbl";
 #define NBL_VERSION "0.85.0+netbird-lite." NBL_LITE_VERSION
 
 #define MAX_PEERS CONFIG_NBL_MAX_PEERS
+#define CR_HEARD_MS 40000 /* a routing peer counts as connected if heard from within this */
+#define CR_PROBE_MS 15000 /* a routing peer quiet this long is probed (nbl_wg_probe()), */
+#define CR_PROBE_EVERY_MS 10000 /* at most this often: it answers within 10 s */
+#if CONFIG_NBL_CLIENT_ROUTES
+#define CROUTES CONFIG_NBL_MAX_CLIENT_ROUTES
+#else
+#define CROUTES 0
+#endif
 #define OFFER_EVERY_US (15LL * 1000000)
 #define OFFER_MAX_SHIFT 3 /* unanswered offers back off 15, 30, 60, then every 120 s */
 #define PATH_MGMT "/management.ManagementService/"
@@ -136,6 +145,7 @@ typedef struct {
     int ice_retry_s;
     int ice_quick;       /* quick new sessions left after a lost direct path */
     int ice_quick_ms;
+    int64_t cr_probe_us; /* last probe as a routing peer (croutes_tick()) */
 } peer_t;
 
 static void peer_go_idle(peer_t *p);
@@ -186,6 +196,15 @@ static struct {
     nbl_acl_rule_t *acl_pending; /* a rule set nbl_acl_set() refused, retried by tick() */
     int acl_pending_n;
     bool routing_warned; /* routes for this device seen without CONFIG_NBL_ROUTING (logged once) */
+    /* Routes of other peers (CONFIG_NBL_CLIENT_ROUTES): candidates from the last network map, the
+     * chosen peers, and the table in effect in lwIP */
+    nbl_cr_route_t cr[NBL_NM_MAX_CROUTES];
+    int n_cr;
+    nbl_cr_sel_t cr_sel[NBL_NM_MAX_CROUTES];
+    int n_cr_sel;
+    nbl_wg_croute_t cr_set[NBL_NM_MAX_CROUTES];
+    int n_cr_set;
+    uint32_t cr_log_sig; /* what the last summary log said */
     char stun_host[HOST_CAP]; /* STUN server from management, "" = none */
     int stun_port;
     uint32_t stun_ip;         /* resolved, network order; 0 = not yet */
@@ -1111,6 +1130,8 @@ static void peer_readd(peer_t *p, uint32_t ip4)
     nbl_wg_ice_set_slot((int)(p - C.peers), p->wg_slot); /* a direct path carries over */
 }
 
+static void croutes_tick(int64_t now_us);
+
 /* GO_IDLE: the remote peer closed its side of a lazy connection. Like the official client, drop
  * our session too: a live session would keep sending keepalives and wake the peer up. The peer
  * comes back with an offer of its own; traffic from us for it triggers an offer (tick()). */
@@ -1135,6 +1156,7 @@ static void peer_go_idle(peer_t *p)
         ESP_LOGE(TAG, "Failed to re-add WireGuard peer %.8s", p->key);
         memset(p, 0, sizeof(*p));
     }
+    croutes_tick(esp_timer_get_time()); /* its networks follow it to the new WireGuard slot */
 }
 
 static void apply_peerconfig(const char *address, int32_t mtu_cfg)
@@ -1246,6 +1268,135 @@ static void routes_apply(const nbl_netmap_t *nm)
 #endif
 }
 
+/* ---------------- Routes of other peers (client side) ---------------- */
+
+static void log_net(const char *what, uint32_t net, uint8_t prefix, const char *more)
+{
+    const uint8_t *b = (const uint8_t *)&net;
+    ESP_LOGI(TAG, "%s %u.%u.%u.%u/%u%s", what, b[0], b[1], b[2], b[3], prefix, more);
+}
+
+/* Once a second and after each network map: choose the routing peers and hand the result to
+ * lwIP when it changed. */
+static void croutes_tick(int64_t now_us)
+{
+    if (!CROUTES || (!C.n_cr && !C.n_cr_sel && !C.n_cr_set)) {
+        return;
+    }
+    /* "connected" for the choice: a session and a packet within CR_HEARD_MS, so that a routing
+     * peer that went away loses its networks within about 40 s. An idle peer may send nothing
+     * (WireGuard skips its keepalive while ours arrive), so a quiet one is probed. Only peers
+     * that route something. */
+    nbl_cr_peer_t ps[MAX_PEERS] = {0};
+    bool seen[MAX_PEERS] = {0};
+    for (int i = 0; i < C.n_cr; i++) {
+        int k = C.cr[i].peer;
+        if (k < 0 || seen[k] || !C.peers[k].used || !C.peers[k].up) {
+            continue;
+        }
+        seen[k] = true;
+        int32_t q = nbl_wg_peer_quiet_ms(C.peers[k].wg_slot);
+        ps[k].up = q >= 0 && q <= CR_HEARD_MS;
+        ps[k].direct = C.peers[k].direct;
+        if ((q < 0 || q >= CR_PROBE_MS) && now_us - C.peers[k].cr_probe_us >= CR_PROBE_EVERY_MS * 1000LL) {
+            C.peers[k].cr_probe_us = now_us;
+            nbl_wg_probe(C.peers[k].wg_slot);
+        }
+    }
+    for (int i = 0; i < C.n_cr; i++) {
+        if (C.cr[i].peer >= 0 && !C.peers[C.cr[i].peer].used) {
+            C.cr[i].peer = -1; /* the peer is gone (its WireGuard entry could not be re-added) */
+        }
+    }
+    C.n_cr_sel = nbl_cr_select(C.cr, C.n_cr, ps, MAX_PEERS, C.cr_sel, C.n_cr_sel, CROUTES, now_us / 1000);
+    nbl_wg_croute_t tbl[NBL_NM_MAX_CROUTES];
+    int n = 0;
+    for (int i = 0; i < C.n_cr_sel; i++) {
+        const peer_t *p = &C.peers[C.cr_sel[i].peer];
+        if (p->wg_slot >= 0) {
+            tbl[n++] = (nbl_wg_croute_t){C.cr_sel[i].net, nbl_nm_mask4(C.cr_sel[i].prefix), p->wg_slot};
+        }
+    }
+    if (n == C.n_cr_set && !memcmp(tbl, C.cr_set, (size_t)n * sizeof(*tbl))) {
+        return;
+    }
+    if (nbl_wg_set_croutes(tbl, (size_t)n) != ESP_OK) {
+        return; /* the next tick tries again */
+    }
+    /* log what changed: networks with a new peer, networks no longer routed */
+    for (int i = 0; i < n; i++) {
+        bool same = false;
+        for (int j = 0; j < C.n_cr_set && !same; j++) {
+            same = !memcmp(&tbl[i], &C.cr_set[j], sizeof(*tbl));
+        }
+        if (!same) {
+            const nbl_cr_sel_t *s = &C.cr_sel[i];
+            const peer_t *p = &C.peers[s->peer];
+            char more[64];
+            snprintf(more, sizeof(more), " via peer %.8s (metric %ld, %s)", p->key, (long)s->metric,
+                     !p->up ? "not connected yet" : p->direct ? "direct" : "relayed");
+            log_net("Route", s->net, s->prefix, more);
+        }
+    }
+    for (int j = 0; j < C.n_cr_set; j++) {
+        bool kept = false;
+        for (int i = 0; i < n && !kept; i++) {
+            kept = tbl[i].net == C.cr_set[j].net && tbl[i].mask == C.cr_set[j].mask;
+        }
+        if (!kept) {
+            log_net("Route", C.cr_set[j].net, (uint8_t)__builtin_popcount(C.cr_set[j].mask), " removed");
+        }
+    }
+    memcpy(C.cr_set, tbl, (size_t)n * sizeof(*tbl));
+    C.n_cr_set = n;
+    C.st.client_routes = n;
+}
+
+/* The routes of other peers in a network map: the candidates for croutes_tick() */
+static void croutes_apply(const nbl_netmap_t *nm)
+{
+    int exits = 0, bad = 0, own = 0, nopeer = 0;
+    C.n_cr = 0;
+    uint32_t omask = nbl_nm_mask4(C.my_prefix), onet = C.my_ip & omask;
+    for (int i = 0; CROUTES && i < nm->n_croutes; i++) {
+        const nbl_nm_croute_t *c = &nm->croutes[i];
+        nbl_cr_check_t k = nbl_cr_check(c->net, c->prefix, onet, omask);
+        if (k != NBL_CR_OK) {
+            exits += k == NBL_CR_EXIT;
+            bad += k != NBL_CR_EXIT;
+            continue;
+        }
+        bool mine = false; /* a network this device serves itself would loop */
+        for (int j = 0; j < nm->n_routes && !mine; j++) {
+            mine = nm->routes[j].net == c->net && nm->routes[j].prefix == c->prefix;
+        }
+        if (mine) {
+            own++;
+            continue;
+        }
+        const peer_t *p = peer_by_key(c->peer);
+        nopeer += !p;
+        C.cr[C.n_cr++] = (nbl_cr_route_t){c->net, c->prefix, c->group, c->metric, p ? (int)(p - C.peers) : -1};
+    }
+    /* a summary when it changes: the map is resent for every change in the account */
+    uint32_t sig = nbl_cr_hash_add(NBL_CR_HASH_INIT, C.cr, (size_t)C.n_cr * sizeof(C.cr[0]));
+    int counts[] = {nm->n_croutes, exits, bad, own, nopeer, nm->croutes_unsupported, nm->croutes_truncated};
+    sig = nbl_cr_hash_add(sig, counts, sizeof(counts));
+    if (sig != C.cr_log_sig && (nm->n_croutes || nm->croutes_unsupported || C.cr_log_sig)) {
+        C.cr_log_sig = sig;
+        if (!CROUTES) {
+            ESP_LOGI(TAG, "%d route(s) of other peers not used: CONFIG_NBL_CLIENT_ROUTES is off",
+                     nm->n_croutes + nm->croutes_unsupported);
+        } else {
+            ESP_LOGI(TAG, "Routes of other peers: %d usable, %d exit node(s) not used, %d not usable (too wide, "
+                          "special or overlapping NetBird), %d served by this device, %d without a known routing "
+                          "peer, %d IPv6/domain/unreadable, %d over the limit",
+                     C.n_cr, exits, bad, own, nopeer, nm->croutes_unsupported, nm->croutes_truncated);
+        }
+    }
+    croutes_tick(esp_timer_get_time());
+}
+
 static void apply_map(const nbl_netmap_t *nm)
 {
     /* the address first, as the official client does: it may change without a new serial */
@@ -1302,6 +1453,7 @@ static void apply_map(const nbl_netmap_t *nm)
 
     acl_apply(nm->rules, nm->n_rules);
     routes_apply(nm);
+    croutes_apply(nm);
     ESP_LOGI(TAG, "Network map (serial %lu): %d peer(s), %d ACL entr%s from %d firewall rule(s): %d not "
                   "applicable, %d malformed",
              (unsigned long)nm->serial, n, nm->n_rules, nm->n_rules == 1 ? "y" : "ies", nm->fw_total, nm->fw_skipped,
@@ -1716,6 +1868,7 @@ static void tick(void)
     }
     C.st.peers_up = up;
     C.st.peers_direct = ice_poll(now);
+    croutes_tick(now);
     C.st.relay_up = relay;
     C.st.relays = nbl_relay_count();
 #if CONFIG_NBL_OFFLINE_REBOOT
@@ -1855,6 +2008,7 @@ static void ctrl_task(void *arg)
         }
         C.sig_inflight = false;
     }
+    nbl_wg_set_croutes(NULL, 0); /* no routing peer is reachable any more */
     set_state(NBL_IDLE);
     C.task = NULL;
     vTaskDelete(NULL);

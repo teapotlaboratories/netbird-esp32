@@ -82,6 +82,29 @@ menu "netbird-lite"
         default 16
         range 1 128
 
+    config NBL_CLIENT_ROUTES
+        bool "Use routes served by other peers"
+        default y
+        help
+            Send the device's own traffic for a network that another peer routes (a NetBird
+            network route of a group the device is in) through the tunnel to that routing
+            peer, as the official client does. With several routing peers for one network the
+            device picks one in the official client's order: connected, lower metric, direct
+            path. Only IPv4 network routes; not used: exit nodes (0.0.0.0/0), domain routes,
+            networks as wide as /7 or wider, and networks the device serves itself. A network
+            the device is directly connected to (its LAN) keeps going to the LAN.
+
+            The connections to the management, signal and relay servers are bound to the
+            uplink interface and WireGuard/STUN traffic never follows these routes, so a
+            route that covers a server's address cannot cut the device off. Links lwIP with
+            --wrap=ip4_route_src_hook.
+
+    config NBL_MAX_CLIENT_ROUTES
+        int "Maximum number of networks routed through other peers"
+        depends on NBL_CLIENT_ROUTES
+        default 16
+        range 1 32
+
     config NBL_DIRECT
         bool "Direct peer-to-peer connections (ICE)"
         default y

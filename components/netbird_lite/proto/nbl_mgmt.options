@@ -42,6 +42,7 @@ management.NetworkMap.routesFirewallRules type:FT_CALLBACK
 
 management.Route.Network                type:FT_CALLBACK
 management.Route.Peer                   type:FT_CALLBACK
+management.Route.NetID                  type:FT_CALLBACK
 
 management.RouteFirewallRule.sourceRanges type:FT_CALLBACK
 management.RouteFirewallRule.destination  type:FT_CALLBACK

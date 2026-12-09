@@ -54,16 +54,16 @@ static esp_err_t status_get(httpd_req_t *req)
 {
     nbl_status_t st;
     nbl_get_status(&st);
-    char buf[760];
+    char buf[800];
     snprintf(buf, sizeof(buf),
              "{\"state\":%d,\"ip\":\"%s\",\"pubkey\":\"%s\",\"signal\":%d,\"relay\":%d,\"relays\":%d,\"peers\":%d,\"peers_up\":%d,\"peers_direct\":%d,"
              "\"rules\":%d,\"relay_rx\":%u,\"relay_tx\":%u,\"relay_dropped\":%u,\"relay_reconnects\":%u,"
-             "\"acl_pass\":%u,\"acl_drop\":%u,\"routes\":%d,\"route_rules\":%d,\"fwd_pass\":%u,\"dns_names\":%d,"
+             "\"acl_pass\":%u,\"acl_drop\":%u,\"routes\":%d,\"route_rules\":%d,\"fwd_pass\":%u,\"client_routes\":%d,\"dns_names\":%d,"
              "\"heap\":%u,\"heap_min\":%u,\"heap_largest\":%u,"
              "\"stack_ctrl\":%u,\"stack_relay\":%u,\"stack_tcpip\":%u,\"stack_main\":%u}\n",
              st.state, st.ip, st.pubkey, st.signal_up, st.relay_up, st.relays, st.peers, st.peers_up, st.peers_direct, st.acl_rules,
              (unsigned)st.relay_rx, (unsigned)st.relay_tx, (unsigned)st.relay_dropped, (unsigned)st.relay_reconnects,
-             (unsigned)st.acl_pass, (unsigned)st.acl_drop, st.routes, st.route_rules, (unsigned)st.fwd_pass, st.dns_names,
+             (unsigned)st.acl_pass, (unsigned)st.acl_drop, st.routes, st.route_rules, (unsigned)st.fwd_pass, st.client_routes, st.dns_names,
              (unsigned)esp_get_free_heap_size(),
              (unsigned)esp_get_minimum_free_heap_size(), (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_8BIT),
              stack_reserve("nbl_ctrl"), stack_reserve("nbl_relay"), stack_reserve("tiT"), stack_reserve("main"));

@@ -3,6 +3,7 @@
 
 #include <string.h>
 
+#include "nbl_croute.h"
 #include "nbl_mgmt.pb.h"
 #include "pb_decode.h"
 
@@ -478,7 +479,48 @@ typedef struct {
     nbl_pb_str_t network_arg;
     char peer[NBL_NM_KEY_CAP];
     nbl_pb_str_t peer_arg;
+    uint32_t netid; /* nbl_cr_hash() of NetID, whatever its length */
 } route_ctx_t;
+
+/* Route.NetID: only its hash is kept (it groups the routes of one network) */
+static bool cb_route_netid(pb_istream_t *s, const pb_field_t *f, void **arg)
+{
+    (void)f;
+    route_ctx_t *rc = *arg;
+    uint32_t x = NBL_CR_HASH_INIT;
+    uint8_t buf[32];
+    while (s->bytes_left) {
+        size_t k = s->bytes_left < sizeof(buf) ? s->bytes_left : sizeof(buf);
+        if (!pb_read(s, buf, k)) {
+            return false;
+        }
+        x = nbl_cr_hash_add(x, buf, k);
+    }
+    rc->netid = x;
+    return true;
+}
+
+/* A route of another peer (client side) */
+static void add_croute(nbl_netmap_t *nm, const route_ctx_t *rc, const management_Route *r)
+{
+    uint32_t ip;
+    int pfx;
+    if (r->NetworkType != NBL_NET_TYPE_IPV4 || rc->network_arg.bad || rc->peer_arg.bad ||
+        strlen(rc->peer) != NBL_NM_KEY_CAP - 1 || !nbl_nm_parse_ip4(rc->network, &ip, &pfx) || pfx < 0) {
+        nm->croutes_unsupported++;
+        return;
+    }
+    if (nm->n_croutes == NBL_NM_MAX_CROUTES) {
+        nm->croutes_truncated++;
+        return;
+    }
+    nbl_nm_croute_t *c = &nm->croutes[nm->n_croutes++];
+    c->net = ip & nbl_nm_mask4((unsigned)pfx);
+    c->prefix = (uint8_t)pfx;
+    c->group = rc->netid;
+    c->metric = r->Metric;
+    memcpy(c->peer, rc->peer, sizeof(c->peer));
+}
 
 static bool cb_route(pb_istream_t *s, const pb_field_t *f, void **arg)
 {
@@ -493,12 +535,17 @@ static bool cb_route(pb_istream_t *s, const pb_field_t *f, void **arg)
     r.Network.arg = &rc.network_arg;
     r.Peer.funcs.decode = nbl_pb_decode_str;
     r.Peer.arg = &rc.peer_arg;
+    rc.netid = NBL_CR_HASH_INIT; /* no NetID */
+    r.NetID.funcs.decode = cb_route_netid;
+    r.NetID.arg = &rc;
     nm->routes_total++;
     if (!pb_decode(s, management_Route_fields, &r)) {
-        return skip_rest(s); /* unreadable: whoever serves it, we do not */
+        nm->croutes_unsupported++; /* unreadable: whoever serves it, it is not used */
+        return skip_rest(s);
     }
     if (!nm->own_key || rc.peer_arg.bad || strcmp(rc.peer, nm->own_key) != 0) {
-        return true; /* served by another peer: netbird-lite does not use routes as a client */
+        add_croute(nm, &rc, &r); /* served by another peer */
+        return true;
     }
     nm->routes_mine++;
     uint32_t ip;

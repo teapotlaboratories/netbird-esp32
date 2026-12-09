@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 #include "nbl_relay.h"
 #include "netbird_lite.h"
+#include "nbl_wg.h"
 #include "nbl_relaymsg.h"
 #include "nbl_ws.h"
 
@@ -392,6 +393,10 @@ static int relay_session(conn_t *c, const char *url, int64_t *up_us)
         goto out; /* not reached: only valid URLs are stored */
     }
     esp_tls_cfg_t cfg = {.crt_bundle_attach = esp_crt_bundle_attach, .timeout_ms = 10000};
+    struct ifreq ifr = {0};
+    if (nbl_wg_uplink_name(ifr.ifr_name, sizeof(ifr.ifr_name))) {
+        cfg.if_name = &ifr; /* never through a route of another peer */
+    }
     c->tls = esp_tls_init();
     if (!c->tls || esp_tls_conn_new_sync(host, strlen(host), port, &cfg, c->tls) != 1 ||
         esp_tls_get_conn_sockfd(c->tls, &c->fd) != ESP_OK) {

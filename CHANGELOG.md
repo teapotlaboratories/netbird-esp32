@@ -8,6 +8,12 @@ All notable changes to this project are documented here. The format follows
 
 ### Added
 
+- Routes of other peers (`CONFIG_NBL_CLIENT_ROUTES`, on by default): the device's own traffic for
+  an IPv4 network that another peer routes goes through the tunnel to that peer. One routing peer
+  per network, chosen as the official client does (connected, metric, direct path; 30 s delay for
+  a switch that only gains a direct path). Server connections are bound to the uplink, so a route
+  covering a server cannot cut the device off. Not used: exit nodes and domain routes of other
+  peers. `nbl_status_t.client_routes`; `/status` shows it.
 - NetBird names (`CONFIG_NBL_DNS`, on by default): the A records of the network map's DNS zones
   (peer names and dashboard zones) for `nbl_dns_lookup()` and, with
   `CONFIG_LWIP_HOOK_NETCONN_EXT_RESOLVE_CUSTOM` (set in the example), `getaddrinfo()`. Short names

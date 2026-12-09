@@ -9,6 +9,7 @@
 #include <string.h>
 
 #include "nbl_acl.h"
+#include "nbl_croute.h"
 #include "nbl_netmap.h"
 #include "nbl_wire.h"
 
@@ -646,6 +647,10 @@ static void test_routes(void)
     CHECK(decode(&msg, 8) == 0);
     CHECK(g_nm.routes_total == 8 && g_nm.routes_mine == 6 && g_nm.routes_unsupported == 3);
     CHECK(g_nm.n_routes == 2 && g_nm.routes_truncated == 0);
+    /* the other peer's route is kept for the client side; the one without a peer is not usable */
+    CHECK(g_nm.n_croutes == 1 && g_nm.croutes_unsupported == 1 && g_nm.croutes_truncated == 0);
+    CHECK(g_nm.croutes[0].net == ip("10.0.0.0") && g_nm.croutes[0].prefix == 8 && g_nm.croutes[0].metric == 9999);
+    CHECK(!strcmp(g_nm.croutes[0].peer, KEY_A) && g_nm.croutes[0].group == nbl_cr_hash("net-id", 6));
     CHECK(g_nm.routes[0].net == 0 && g_nm.routes[0].prefix == 0 && g_nm.routes[0].masquerade);
     CHECK(g_nm.routes[1].net == ip("192.168.1.0") && g_nm.routes[1].prefix == 24 && g_nm.routes[1].masquerade);
     CHECK(g_nm.rfw_total == 5 && g_nm.rfw_skipped == 2 && g_nm.rfw_malformed == 0 && !g_nm.route_deny_lost);
@@ -702,6 +707,129 @@ static void test_routes(void)
     g_nm.own_key = KEY_OWN;
     CHECK(nbl_netmap_decode(msg.b, msg.n, &g_nm) == 0);
     CHECK(g_nm.routes_mine == 1 && g_nm.n_routes == 1 && g_nm.n_route_rules == 0 && g_nm.rfw_truncated == 1);
+}
+
+/* Route of another peer with a chosen metric and network ID (NULL: none) */
+static void w_croute(buf_t *map, const char *network, int type, const char *peer, int64_t metric, const char *netid)
+{
+    buf_t m = {.n = 0};
+    w_str(&m, 2, network);
+    w_int(&m, 3, (uint64_t)type);
+    w_str(&m, 4, peer);
+    if (metric) {
+        w_int(&m, 5, (uint64_t)metric);
+    }
+    if (netid) {
+        w_str(&m, 7, netid);
+    }
+    w_msg(map, 5, &m);
+}
+
+static void test_croutes(void)
+{
+    static buf_t map, msg;
+    /* decoding */
+    w_map_head(&map, 7, "100.64.0.1/16");
+    w_croute(&map, "10.1.2.3/24", 1, KEY_A, 100, "lan");      /* host bits cleared */
+    w_croute(&map, "10.1.2.0/24", 1, KEY_B, 50, "lan");       /* second routing peer, same network */
+    w_croute(&map, "fd00::/64", 2, KEY_A, 0, "v6");           /* IPv6 */
+    w_croute(&map, "example.com", 3, KEY_A, 0, "dom");        /* domain route */
+    w_croute(&map, "10.9.0.0/16", 1, "short-key", 0, "x");    /* not a key */
+    w_croute(&map, "10.8.0.0/16", 1, KEY_A, 0, NULL);         /* no network ID */
+    w_route(&map, "192.168.5.0/24", 1, KEY_OWN, false);       /* served by this device */
+    w_sync(&msg, &map);
+    CHECK(decode(&msg, 8) == 0);
+    CHECK(g_nm.routes_total == 7 && g_nm.routes_mine == 1 && g_nm.n_routes == 1);
+    CHECK(g_nm.n_croutes == 3 && g_nm.croutes_unsupported == 3);
+    CHECK(g_nm.croutes[0].net == ip("10.1.2.0") && g_nm.croutes[0].prefix == 24 && g_nm.croutes[0].metric == 100);
+    CHECK(g_nm.croutes[0].group == g_nm.croutes[1].group && g_nm.croutes[0].group == nbl_cr_hash("lan", 3));
+    CHECK(!strcmp(g_nm.croutes[1].peer, KEY_B) && g_nm.croutes[1].metric == 50);
+    CHECK(g_nm.croutes[2].group == NBL_CR_HASH_INIT && g_nm.croutes[2].metric == 0);
+    /* more than fit */
+    w_map_head(&map, 8, "100.64.0.1/16");
+    char net[32];
+    for (int i = 0; i < NBL_NM_MAX_CROUTES + 3; i++) {
+        snprintf(net, sizeof(net), "10.%d.0.0/16", i);
+        w_croute(&map, net, 1, KEY_A, 0, "n");
+    }
+    w_sync(&msg, &map);
+    CHECK(decode(&msg, 8) == 0 && g_nm.n_croutes == NBL_NM_MAX_CROUTES && g_nm.croutes_truncated == 3);
+
+    /* which networks may be used */
+    uint32_t on = ip("100.64.0.0"), om = ip("255.255.0.0");
+    CHECK(nbl_cr_check(ip("10.0.0.0"), 8, on, om) == NBL_CR_OK);
+    CHECK(nbl_cr_check(ip("192.168.7.0"), 24, on, om) == NBL_CR_OK);
+    CHECK(nbl_cr_check(ip("192.168.7.7"), 32, on, om) == NBL_CR_OK);
+    CHECK(nbl_cr_check(0, 0, on, om) == NBL_CR_EXIT);
+    CHECK(nbl_cr_check(ip("0.0.0.0"), 1, on, om) == NBL_CR_TOO_WIDE);
+    CHECK(nbl_cr_check(ip("8.0.0.0"), 7, on, om) == NBL_CR_TOO_WIDE);
+    CHECK(nbl_cr_check(ip("127.0.0.0"), 8, on, om) == NBL_CR_SPECIAL);
+    CHECK(nbl_cr_check(ip("169.254.0.0"), 16, on, om) == NBL_CR_SPECIAL);
+    CHECK(nbl_cr_check(ip("224.0.0.0"), 8, on, om) == NBL_CR_SPECIAL);
+    CHECK(nbl_cr_check(ip("240.0.0.0"), 8, on, om) == NBL_CR_SPECIAL);
+    CHECK(nbl_cr_check(ip("100.64.3.0"), 24, on, om) == NBL_CR_OVERLAY);  /* inside the overlay */
+    CHECK(nbl_cr_check(ip("100.0.0.0"), 8, on, om) == NBL_CR_OVERLAY);    /* contains it */
+    CHECK(nbl_cr_check(ip("100.65.0.0"), 16, on, om) == NBL_CR_OK);       /* next to it */
+    CHECK(nbl_cr_check(ip("100.64.0.0"), 8, 0, 0) == NBL_CR_OK);          /* no overlay yet */
+
+    /* choosing the routing peer: A metric 100, B metric 50 for one network; C for another */
+    uint32_t g = nbl_cr_hash("lan", 3), g2 = nbl_cr_hash("other", 5);
+    nbl_cr_route_t r[] = {
+        {ip("10.1.2.0"), 24, g, 100, 0},
+        {ip("10.1.2.0"), 24, g, 50, 1},
+        {ip("10.7.0.0"), 16, g2, 0, 2},
+        {ip("10.8.0.0"), 16, g2, 0, -1}, /* peer not in the map */
+    };
+    nbl_cr_peer_t p[3] = {{false, false}, {false, false}, {false, false}};
+    nbl_cr_sel_t sel[4];
+    int n = nbl_cr_select(r, 4, p, 3, sel, 0, 4, 0);
+    CHECK(n == 2 && sel[0].peer == 1 && sel[0].metric == 50 && sel[1].peer == 2 && sel[1].net == ip("10.7.0.0"));
+    /* a connected peer beats a lower metric, at once */
+    p[0].up = true;
+    n = nbl_cr_select(r, 4, p, 3, sel, n, 4, 1000);
+    CHECK(n == 2 && sel[0].peer == 0);
+    /* both connected: the lower metric wins, at once */
+    p[1].up = true;
+    n = nbl_cr_select(r, 4, p, 3, sel, n, 4, 2000);
+    CHECK(n == 2 && sel[0].peer == 1);
+    /* equal metric: a direct peer takes over only after the delay; a tie keeps the current one */
+    r[0].metric = 50;
+    n = nbl_cr_select(r, 4, p, 3, sel, n, 4, 3000);
+    CHECK(sel[0].peer == 1 && sel[0].pend_peer == -1);
+    p[0].direct = true;
+    n = nbl_cr_select(r, 4, p, 3, sel, n, 4, 4000);
+    CHECK(sel[0].peer == 1 && sel[0].pend_peer == 0 && sel[0].pend_since == 4000);
+    n = nbl_cr_select(r, 4, p, 3, sel, n, 4, 4000 + NBL_CR_DIRECT_DELAY_MS - 1);
+    CHECK(sel[0].peer == 1 && sel[0].pend_peer == 0 && sel[0].pend_since == 4000);
+    n = nbl_cr_select(r, 4, p, 3, sel, n, 4, 4000 + NBL_CR_DIRECT_DELAY_MS);
+    CHECK(sel[0].peer == 0 && sel[0].pend_peer == -1);
+    /* the pending switch is cancelled when the advantage goes away */
+    p[1].direct = true;
+    p[0].direct = false;
+    n = nbl_cr_select(r, 4, p, 3, sel, n, 4, 50000);
+    CHECK(sel[0].peer == 0 && sel[0].pend_peer == 1);
+    p[1].direct = false;
+    n = nbl_cr_select(r, 4, p, 3, sel, n, 4, 50000 + NBL_CR_DIRECT_DELAY_MS);
+    CHECK(sel[0].peer == 0 && sel[0].pend_peer == -1);
+    /* the chosen peer disappears from the routes: another one is chosen */
+    r[0].peer = -1;
+    n = nbl_cr_select(r, 4, p, 3, sel, n, 4, 90000);
+    CHECK(n == 2 && sel[0].peer == 1);
+    /* cap */
+    n = nbl_cr_select(r, 4, p, 3, sel, n, 1, 90000);
+    CHECK(n == 1 && sel[0].net == ip("10.1.2.0"));
+
+    /* lookup: the longest prefix */
+    nbl_cr_sel_t s2[3] = {
+        {.net = ip("10.0.0.0"), .prefix = 8, .peer = 0},
+        {.net = ip("10.1.0.0"), .prefix = 16, .peer = 1},
+        {.net = ip("10.1.2.3"), .prefix = 32, .peer = 2},
+    };
+    CHECK(nbl_cr_lookup(s2, 3, ip("10.1.2.3")) == 2);
+    CHECK(nbl_cr_lookup(s2, 3, ip("10.1.9.9")) == 1);
+    CHECK(nbl_cr_lookup(s2, 3, ip("10.200.0.1")) == 0);
+    CHECK(nbl_cr_lookup(s2, 3, ip("11.0.0.1")) == -1);
+    CHECK(nbl_cr_lookup(s2, 0, ip("10.0.0.1")) == -1);
 }
 
 /* DNSConfig (field 6): ServiceEnable=1 CustomZones=3 {Domain=1 Records=2 {Name=1 Type=2 Class=3
@@ -923,6 +1051,7 @@ int main(void)
     test_peers();
     test_config();
     test_routes();
+    test_croutes();
     test_dns();
     test_dns_ns();
     printf("test_rules: %d checks, %d failures\n", checks, fails);

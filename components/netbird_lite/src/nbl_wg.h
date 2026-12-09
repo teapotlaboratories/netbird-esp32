@@ -30,6 +30,14 @@ esp_err_t nbl_wg_remove_peer(int slot);
 /** Starts handshakes with the peer. ESP_OK = requested; otherwise retry later. */
 esp_err_t nbl_wg_connect(int slot);
 bool nbl_wg_peer_up(int slot);
+/** Milliseconds since the last data packet (keepalives too) from the peer, or -1 without a session
+ *  or before the first one. A session alone stays valid for minutes after the peer went away, and
+ *  an idle peer may send nothing: WireGuard skips its own keepalive while ours arrive. */
+int32_t nbl_wg_peer_quiet_ms(int slot);
+/** Sends an ICMP echo through the tunnel to the peer's overlay address: its WireGuard answers within
+ *  10 s (passive keepalive) even if its firewall drops the echo. Without a session it is dropped and
+ *  flags the slot as wanted (nbl_wg_take_wanted()). Thread-safe, does not block. */
+void nbl_wg_probe(int slot);
 /** true once after a packet for this slot's peer was dropped for lack of a session (the flag is
  *  cleared by the call). Lets the caller reconnect a peer that went idle. Thread-safe. */
 bool nbl_wg_take_wanted(int slot);
@@ -70,6 +78,20 @@ void nbl_acl_enforce(bool on);
  *  only nn == 0 is accepted. Call after nbl_wg_set_ip(). On error the previous state stays. */
 esp_err_t nbl_route_set(const nbl_acl_net_t *nets, size_t nn, const nbl_acl_rule_t *rules, size_t n,
                         bool masquerade);
+
+/* ---- Routes served by other peers (CONFIG_NBL_CLIENT_ROUTES) ---- */
+typedef struct {
+    uint32_t net, mask; /* network byte order, host bits cleared, mask != 0 */
+    int slot;           /* WireGuard slot of the chosen routing peer */
+} nbl_wg_croute_t;
+/** Replaces the networks sent through routing peers (copied; at most
+ *  CONFIG_NBL_MAX_CLIENT_ROUTES). Traffic from the device itself to these networks goes into the
+ *  tunnel, to that peer; replies from them are accepted from that peer only. n == 0 turns this
+ *  off. Without CONFIG_NBL_CLIENT_ROUTES only n == 0 is accepted. */
+esp_err_t nbl_wg_set_croutes(const nbl_wg_croute_t *r, size_t n);
+/** lwIP name of the uplink interface ("st1") for SO_BINDTODEVICE, so that connections to the
+ *  servers never follow these routes. false without CONFIG_NBL_CLIENT_ROUTES or an uplink. */
+bool nbl_wg_uplink_name(char *out, size_t cap);
 
 typedef struct {
     uint32_t acl_drop, acl_pass; /* inbound packets dropped/passed by the firewall */

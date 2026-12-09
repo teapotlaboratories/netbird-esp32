@@ -117,13 +117,16 @@ typedef struct _management_FirewallRule {
     pb_callback_t sourcePrefixes;
 } management_FirewallRule;
 
-/* Routes: netbird-lite only reads the routes it serves itself (Peer == own key), to act as a
- routing peer (CONFIG_NBL_ROUTING). NetworkType: 1 IPv4, 2 IPv6, 3 domain. */
+/* Routes: the ones this device serves (Peer == own key, CONFIG_NBL_ROUTING) and those of other
+ peers that it uses (CONFIG_NBL_CLIENT_ROUTES). NetworkType: 1 IPv4, 2 IPv6, 3 domain.
+ Routes with the same NetID and Network are one network with several routing peers. */
 typedef struct _management_Route {
     pb_callback_t Network;
     int64_t NetworkType;
     pb_callback_t Peer;
+    int64_t Metric;
     bool Masquerade;
+    pb_callback_t NetID;
 } management_Route;
 
 /* Firewall rule for traffic forwarded by a routing peer (sent to the routing peer only). */
@@ -263,7 +266,7 @@ extern "C" {
 #define management_PortRange_init_default        {0, 0}
 #define management_PortInfo_init_default         {0, {0}}
 #define management_FirewallRule_init_default     {{{NULL}, NULL}, _management_RuleDirection_MIN, _management_RuleAction_MIN, _management_RuleProtocol_MIN, {{NULL}, NULL}, false, management_PortInfo_init_default, 0, {{NULL}, NULL}}
-#define management_Route_init_default            {{{NULL}, NULL}, 0, {{NULL}, NULL}, 0}
+#define management_Route_init_default            {{{NULL}, NULL}, 0, {{NULL}, NULL}, 0, 0, {{NULL}, NULL}}
 #define management_RouteFirewallRule_init_default {{{NULL}, NULL}, _management_RuleAction_MIN, {{NULL}, NULL}, _management_RuleProtocol_MIN, false, management_PortInfo_init_default, 0, 0}
 #define management_SimpleRecord_init_default     {{{NULL}, NULL}, 0, {{NULL}, NULL}, 0, {{NULL}, NULL}}
 #define management_CustomZone_init_default       {{{NULL}, NULL}, {{NULL}, NULL}, 0, 0}
@@ -286,7 +289,7 @@ extern "C" {
 #define management_PortRange_init_zero           {0, 0}
 #define management_PortInfo_init_zero            {0, {0}}
 #define management_FirewallRule_init_zero        {{{NULL}, NULL}, _management_RuleDirection_MIN, _management_RuleAction_MIN, _management_RuleProtocol_MIN, {{NULL}, NULL}, false, management_PortInfo_init_zero, 0, {{NULL}, NULL}}
-#define management_Route_init_zero               {{{NULL}, NULL}, 0, {{NULL}, NULL}, 0}
+#define management_Route_init_zero               {{{NULL}, NULL}, 0, {{NULL}, NULL}, 0, 0, {{NULL}, NULL}}
 #define management_RouteFirewallRule_init_zero   {{{NULL}, NULL}, _management_RuleAction_MIN, {{NULL}, NULL}, _management_RuleProtocol_MIN, false, management_PortInfo_init_zero, 0, 0}
 #define management_SimpleRecord_init_zero        {{{NULL}, NULL}, 0, {{NULL}, NULL}, 0, {{NULL}, NULL}}
 #define management_CustomZone_init_zero          {{{NULL}, NULL}, {{NULL}, NULL}, 0, 0}
@@ -340,7 +343,9 @@ extern "C" {
 #define management_Route_Network_tag             2
 #define management_Route_NetworkType_tag         3
 #define management_Route_Peer_tag                4
+#define management_Route_Metric_tag              5
 #define management_Route_Masquerade_tag          6
+#define management_Route_NetID_tag               7
 #define management_RouteFirewallRule_sourceRanges_tag 1
 #define management_RouteFirewallRule_action_tag  2
 #define management_RouteFirewallRule_destination_tag 3
@@ -486,7 +491,9 @@ X(a, CALLBACK, REPEATED, BYTES,    sourcePrefixes,    9)
 X(a, CALLBACK, SINGULAR, STRING,   Network,           2) \
 X(a, STATIC,   SINGULAR, INT64,    NetworkType,       3) \
 X(a, CALLBACK, SINGULAR, STRING,   Peer,              4) \
-X(a, STATIC,   SINGULAR, BOOL,     Masquerade,        6)
+X(a, STATIC,   SINGULAR, INT64,    Metric,            5) \
+X(a, STATIC,   SINGULAR, BOOL,     Masquerade,        6) \
+X(a, CALLBACK, SINGULAR, STRING,   NetID,             7)
 #define management_Route_CALLBACK pb_default_field_callback
 #define management_Route_DEFAULT NULL
 

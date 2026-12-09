@@ -9,7 +9,9 @@
 #include "esp_log.h"
 #include "esp_random.h"
 #include "esp_timer.h"
+#include "lwip/inet_chksum.h"
 #include "lwip/ip.h"
+#include "lwip/prot/icmp.h"
 #include "lwip/netif.h"
 #include "lwip/pbuf.h"
 #include "lwip/tcpip.h"
@@ -36,6 +38,11 @@ static const char *TAG = "nbl_wg";
 #define WG_PORT 0
 #endif
 #define ICE_TICK_MS 50
+#if defined(CONFIG_NBL_CLIENT_ROUTES) && CONFIG_NBL_CLIENT_ROUTES
+#define CROUTES CONFIG_NBL_MAX_CLIENT_ROUTES
+#else
+#define CROUTES 0
+#endif
 
 void wireguardif_network_rx(void *arg, struct udp_pcb *pcb, struct pbuf *p, const ip_addr_t *addr, u16_t port);
 
@@ -119,6 +126,160 @@ static uint32_t now_s(void)
 
 static struct udp_pcb *s_pcb; /* shared port: direct WireGuard and ICE (lwIP context) */
 
+/* ---------------- Routes served by other peers (lwIP context) ---------------- */
+
+#if CROUTES
+static nbl_wg_croute_t s_cr[CROUTES]; /* networks sent through a routing peer */
+static size_t s_ncr;
+#endif
+static bool s_bypass; /* set while this file sends on the uplink: routes are not followed */
+
+/* Index of the routed network with the longest prefix containing dest (network order), or -1 */
+static int cr_find(uint32_t dest)
+{
+    int best = -1;
+#if CROUTES
+    for (size_t i = 0; i < s_ncr; i++) {
+        if ((dest & s_cr[i].mask) == s_cr[i].net &&
+            (best < 0 || ntohl(s_cr[i].mask) > ntohl(s_cr[best].mask))) {
+            best = (int)i;
+        }
+    }
+#else
+    (void)dest;
+#endif
+    return best;
+}
+
+struct wireguard_peer *nbl_wg_route_peer(struct wireguard_device *device, const ip4_addr_t *dest)
+{
+    int i = cr_find(ip4_addr_get_u32(dest));
+#if CROUTES
+    if (i >= 0) {
+        return peer_lookup_by_peer_index(device, (u8_t)s_cr[i].slot);
+    }
+#endif
+    (void)device;
+    (void)i;
+    return NULL;
+}
+
+bool nbl_wg_route_src_ok(struct wireguard_device *device, struct wireguard_peer *peer, const ip4_addr_t *src)
+{
+#if CROUTES
+    /* the source must lie in a network routed through this very peer (cryptokey routing) */
+    uint32_t a = ip4_addr_get_u32(src);
+    int slot = wireguard_peer_index(device, peer);
+    for (size_t i = 0; i < s_ncr; i++) {
+        if (s_cr[i].slot == slot && (a & s_cr[i].mask) == s_cr[i].net) {
+            return true;
+        }
+    }
+#endif
+    (void)device;
+    (void)peer;
+    (void)src;
+    return false;
+}
+
+#if CROUTES
+/* ESP-IDF's IPv4 route hook (lwip_default_hooks.c) is not weak: the component links with
+ * --wrap=ip4_route_src_hook. lwIP asks it before everything else, so a directly connected
+ * network (the LAN) is checked here: it wins over a route, as in ip4_route(). Traffic is sent into
+ * the tunnel only if it would leave with the overlay address: sockets bound to the uplink
+ * address, packets forwarded for others (their own source) and this file's uplink sends
+ * (s_bypass) take the normal path. */
+static bool cr_connected(const ip4_addr_t *dest)
+{
+    struct netif *n;
+    NETIF_FOREACH(n) {
+        if (n == &s_netif || !netif_is_up(n) || !netif_is_link_up(n) ||
+            ip4_addr_isany_val(*netif_ip4_addr(n))) {
+            continue;
+        }
+        if (ip4_addr_net_eq(dest, netif_ip4_addr(n), netif_ip4_netmask(n)) ||
+            (!(n->flags & NETIF_FLAG_BROADCAST) && ip4_addr_eq(dest, netif_ip4_gw(n)))) {
+            return true;
+        }
+    }
+    return false;
+}
+
+struct netif *__real_ip4_route_src_hook(const ip4_addr_t *src, const ip4_addr_t *dest);
+struct netif *__wrap_ip4_route_src_hook(const ip4_addr_t *src, const ip4_addr_t *dest)
+{
+    if (!s_bypass && s_ncr && s_netif_ready && dest && netif_is_up(&s_netif) &&
+        (!src || ip4_addr_isany(src) || ip4_addr_eq(src, netif_ip4_addr(&s_netif))) &&
+        cr_find(ip4_addr_get_u32(dest)) >= 0 && !cr_connected(dest)) {
+        return &s_netif;
+    }
+    return __real_ip4_route_src_hook(src, dest);
+}
+#endif
+
+struct cr_arg {
+    const nbl_wg_croute_t *r;
+    size_t n;
+};
+
+static void cr_set_cb(void *a)
+{
+#if CROUTES
+    struct cr_arg *x = a;
+    memcpy(s_cr, x->r, x->n * sizeof(*s_cr));
+    s_ncr = x->n;
+#else
+    (void)a;
+#endif
+}
+
+esp_err_t nbl_wg_set_croutes(const nbl_wg_croute_t *r, size_t n)
+{
+    if (n > (size_t)CROUTES) {
+        return n ? ESP_ERR_NOT_SUPPORTED : ESP_OK;
+    }
+    for (size_t i = 0; i < n; i++) {
+        if (r[i].slot < 0 || r[i].slot >= WIREGUARD_MAX_PEERS || (r[i].net & ~r[i].mask) || !r[i].mask) {
+            return ESP_ERR_INVALID_ARG;
+        }
+    }
+    struct cr_arg a = {r, n};
+    return tcpip_callback_wait(cr_set_cb, &a) == ERR_OK ? ESP_OK : ESP_ERR_NO_MEM;
+}
+
+struct up_arg {
+    char *out;
+    size_t cap;
+    bool ok;
+};
+
+static void uplink_cb(void *a)
+{
+    struct up_arg *x = a;
+    struct netif *n = netif_default;
+    x->ok = n && n != &s_netif && netif_is_up(n) &&
+            snprintf(x->out, x->cap, "%c%c%u", n->name[0], n->name[1], (unsigned)n->num) < (int)x->cap;
+}
+
+bool nbl_wg_uplink_name(char *out, size_t cap)
+{
+    if (!CROUTES || !out || cap < 4) {
+        return false;
+    }
+    struct up_arg a = {out, cap, false};
+    return tcpip_callback_wait(uplink_cb, &a) == ERR_OK && a.ok;
+}
+
+/* UDP from the shared port always leaves through the uplink, also to addresses inside a network
+ * routed through a peer: WireGuard and STUN must never be sent into the tunnel. */
+static err_t uplink_sendto(struct pbuf *p, const ip_addr_t *to, u16_t port)
+{
+    s_bypass = true;
+    err_t e = udp_sendto(s_pcb, p, to, port);
+    s_bypass = false;
+    return e;
+}
+
 static bool is_relay_ep(const ip_addr_t *ip)
 {
     return ip4_addr_get_u32(ip_2_ip4(ip)) == PP_HTONL(0x7f000001u);
@@ -127,7 +288,7 @@ static bool is_relay_ep(const ip_addr_t *ip)
 err_t nbl_wg_transport_send(const ip_addr_t *ip, u16_t tag, struct pbuf *q)
 {
     if (!is_relay_ep(ip)) { /* direct path */
-        return s_pcb ? udp_sendto(s_pcb, q, ip, tag) : ERR_RTE;
+        return s_pcb ? uplink_sendto(q, ip, tag) : ERR_RTE;
     }
     if (!s_tx || tag == 0) {
         return ERR_RTE;
@@ -185,11 +346,21 @@ static err_t wg_output(struct netif *n, struct pbuf *p, const ip4_addr_t *ipaddr
     err_t err = s_wg_output(n, p, ipaddr);
     if (err == ERR_CONN) { /* no session with that peer: tell the control task */
         uint32_t a = ip4_addr_get_u32(ipaddr);
+        int slot = -1;
         for (int i = 0; i < WIREGUARD_MAX_PEERS; i++) {
             if (s_slot_mask[i] && (a & s_slot_mask[i]) == s_slot_ip[i]) {
-                atomic_fetch_or(&s_wanted, 1ULL << i);
+                slot = i;
                 break;
             }
+        }
+#if CROUTES
+        int r = slot < 0 ? cr_find(a) : -1;
+        if (r >= 0) {
+            slot = s_cr[r].slot; /* a network routed through that peer */
+        }
+#endif
+        if (slot >= 0) {
+            atomic_fetch_or(&s_wanted, 1ULL << slot);
         }
     }
     return err;
@@ -320,7 +491,7 @@ static void ice_send(void *ctx, uint32_t ip, uint16_t port, const uint8_t *buf, 
     memcpy(p->payload, buf, len);
     ip_addr_t to;
     ip_addr_set_ip4_u32_val(to, ip);
-    udp_sendto(s_pcb, p, &to, port);
+    uplink_sendto(p, &to, port);
     pbuf_free(p);
 }
 
@@ -602,6 +773,63 @@ esp_err_t nbl_wg_connect(int slot)
 bool nbl_wg_peer_up(int slot)
 {
     return slot_call(up_cb, slot) == ESP_OK;
+}
+
+struct quiet_arg {
+    int slot;
+    int32_t ms;
+};
+
+static void quiet_cb(void *a)
+{
+    struct quiet_arg *x = a;
+    struct wireguard_peer *p = s_netif_ready ? peer_lookup_by_peer_index(s_netif.state, (u8_t)x->slot) : NULL;
+    if (p && p->valid && (p->curr_keypair.valid || p->prev_keypair.valid) && p->last_rx) {
+        uint32_t d = wireguard_sys_now() - p->last_rx;
+        x->ms = d > INT32_MAX ? INT32_MAX : (int32_t)d;
+    }
+}
+
+int32_t nbl_wg_peer_quiet_ms(int slot)
+{
+    if (slot < 0 || slot >= WIREGUARD_MAX_PEERS) {
+        return -1;
+    }
+    struct quiet_arg a = {slot, -1};
+    return tcpip_callback_wait(quiet_cb, &a) == ERR_OK ? a.ms : -1;
+}
+
+/* An ICMP echo from the overlay address to the peer's overlay address. Whatever the peer's
+ * firewall does with it, its WireGuard answers a data packet with a keepalive within 10 s
+ * (passive keepalive), so a live peer is heard from even if it sends no keepalives of its own. */
+static void probe_cb(void *a)
+{
+    static uint16_t seq;
+    int slot = (int)(intptr_t)a;
+    if (!s_netif_ready || !netif_is_up(&s_netif) || !s_slot_mask[slot]) {
+        return;
+    }
+    struct pbuf *p = pbuf_alloc(PBUF_IP, sizeof(struct icmp_echo_hdr) + 8, PBUF_RAM);
+    if (!p) {
+        return;
+    }
+    struct icmp_echo_hdr *e = p->payload;
+    memset(e, 0, p->len);
+    ICMPH_TYPE_SET(e, ICMP_ECHO);
+    e->id = lwip_htons(0x4e42);
+    e->seqno = lwip_htons(++seq);
+    e->chksum = inet_chksum(e, p->len);
+    ip4_addr_t src = *netif_ip4_addr(&s_netif), dst;
+    ip4_addr_set_u32(&dst, s_slot_ip[slot]);
+    ip4_output_if(p, &src, &dst, 64, 0, IP_PROTO_ICMP, &s_netif);
+    pbuf_free(p);
+}
+
+void nbl_wg_probe(int slot)
+{
+    if (slot >= 0 && slot < WIREGUARD_MAX_PEERS) {
+        tcpip_try_callback(probe_cb, (void *)(intptr_t)slot);
+    }
 }
 
 bool nbl_wg_take_wanted(int slot)

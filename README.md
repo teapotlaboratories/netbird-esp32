@@ -39,6 +39,7 @@ the Apache-2.0 license in case it is useful to you too.
 | Firewall | inbound filter at the interface (`nbl_acl`) | enforces the access policies from the network map (peer IP, protocol, port) |
 | Protobuf | nanopb with only the fields used | field numbers identical to upstream |
 | DNS | A records of the network map's zones, lwIP resolve hook (`CONFIG_NBL_DNS`) | `getaddrinfo("cinnabar")` on the device finds NetBird peers and dashboard records |
+| Routes | other peers' IPv4 network routes, lwIP route hook (`CONFIG_NBL_CLIENT_ROUTES`) | the device reaches a LAN behind another routing peer |
 
 Once connected, the device has a normal lwIP interface with its NetBird address. Sockets,
 `esp_http_server`, MQTT clients and everything else work over it unchanged.
@@ -63,8 +64,9 @@ relay connection drops.
 - IPv4 only. No SSH, Rosenpass, posture checks. DNS only for the device itself: NetBird names
   resolve on the device and match-domain nameserver groups are used (see
   [NetBird names](#netbird-names)), but the device answers no DNS queries from other peers. Lazy connections only in the passive role:
-  a peer that goes idle (`GO_IDLE`) is reconnected when either side has traffic. The device does not use
-  routes or exit nodes of other peers; it can *serve* IPv4 routes itself, see
+  a peer that goes idle (`GO_IDLE`) is reconnected when either side has traffic. The device uses
+  other peers' IPv4 network routes (see [Routes of other peers](#routes-of-other-peers)) but not
+  their exit nodes or domain routes; it can *serve* IPv4 routes itself, see
   [Routing peer and exit node](#routing-peer-and-exit-node).
 - Setup-key login only (no SSO / device flow).
 - Inbound filtering only; outbound traffic is not filtered.
@@ -224,6 +226,38 @@ Limits:
 - `nbl_status_t` reports `routes`, `route_rules` and `fwd_pass` (forwarded packets). The
   example's `/status` page shows them.
 
+## Routes of other peers
+
+With `CONFIG_NBL_CLIENT_ROUTES` (default on) the device uses the network routes that other
+peers serve, as the official client does: when a route's distribution group includes the device,
+the device's own traffic to that network (sockets, `esp_http_client`, MQTT) goes through the
+tunnel to the routing peer.
+
+- With several routing peers for one network (the same network identifier) the device picks one
+  in the official client's order: a connected peer before one that is not, then the lower metric,
+  then a direct path before the relay. A tie keeps the current peer; a peer that wins only by
+  being direct takes over after 30 s. A routing peer counts as connected while packets from it
+  arrive; one that has been quiet for 15 s gets a ping through the tunnel, which its WireGuard
+  answers even if its firewall drops the ping. So the device moves to another one about 40 s
+  after the routing peer goes away.
+- The LAN the device is directly connected to keeps going to the LAN, even inside a wider route.
+- The connections to the management, signal and relay servers are bound to the uplink
+  interface, and WireGuard and STUN traffic never follows these routes: a route that covers a
+  server's address does not cut the device off.
+- Replies from the routed network are accepted only from the chosen routing peer. Connections
+  started from the routed network to the device are dropped unless a policy allows their source,
+  as on the official client.
+- Traffic the device forwards for others (`CONFIG_NBL_ROUTING`) does not follow these routes.
+
+Not used, and logged: exit nodes (0.0.0.0/0) of other peers, domain routes, IPv6 routes,
+networks as wide as /7 or wider, special networks (loopback, link-local, multicast), networks
+that overlap the NetBird network, and networks the device serves itself. At most
+`CONFIG_NBL_MAX_CLIENT_ROUTES` (16) networks and 16 route entries per network map. The device
+logs each network with its routing peer (`Route 10.1.2.0/24 via peer AbCdEfGh (metric 9999,
+relayed)`), and `nbl_status_t.client_routes` counts them. ESP-IDF's IPv4 route hook is not a
+weak symbol, so the component links with `--wrap=ip4_route_src_hook`; turn the option off if
+your project wraps it too.
+
 ## NetBird names
 
 With `CONFIG_NBL_DNS` (default on) the device keeps the A records of the network map's DNS
@@ -356,7 +390,8 @@ Please report security issues privately through GitHub's *Report a vulnerability
 Two tasks: the control task owns the management and signal connections (they share one HTTP/2
 connection when both use the same host), the relay task owns the relay connection. WireGuard runs
 in the lwIP thread. The protocol details that are not documented upstream, and the traps we hit
-while implementing them, are in [docs/PROTOCOL-NOTES.md](docs/PROTOCOL-NOTES.md).
+while implementing them, are in [docs/PROTOCOL-NOTES.md](docs/PROTOCOL-NOTES.md). What has been tested
+on hardware, and what is still to be tested, is in [docs/TESTING.md](docs/TESTING.md).
 
 ## Contributing
 

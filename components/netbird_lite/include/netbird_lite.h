@@ -8,10 +8,15 @@
 //   WireGuard  (wireguard-lwip)       -> lwIP netif with the NetBird address
 //
 // DNS (CONFIG_NBL_DNS): NetBird names (A records of the network map's zones) for the device itself,
-// nbl_dns_lookup() and, with CONFIG_LWIP_HOOK_NETCONN_EXT_RESOLVE_CUSTOM, getaddrinfo().
+// nbl_dns_lookup() and, with CONFIG_LWIP_HOOK_NETCONN_EXT_RESOLVE_CUSTOM, getaddrinfo(); names in a
+// nameserver group's match domains are asked from that group's servers.
 //
-// Not included: TURN, SSH, nameserver groups, using routes of other peers, Rosenpass, starting lazy
-// connections of our own, IPv6, SSO login (setup keys only).
+// Routes of other peers (CONFIG_NBL_CLIENT_ROUTES): the device's own traffic for an IPv4 network
+// that another peer routes goes through the tunnel to that routing peer (one per network, chosen
+// as the official client does). Not used: exit nodes of other peers, domain routes.
+//
+// Not included: TURN, SSH, Rosenpass, starting lazy connections of our own, IPv6, SSO login (setup
+// keys only).
 //
 // Unattended devices: CONFIG_NBL_OFFLINE_REBOOT (off by default) restarts the chip after a long
 // time without a network map and home relay.
@@ -87,6 +92,7 @@ typedef struct {
     uint32_t acl_pass, acl_drop; /* inbound packets passed/dropped by the firewall */
     int routes;            /* routing peer: IPv4 networks forwarded for other peers */
     int route_rules;       /* routing peer: route firewall entries in effect */
+    int client_routes;     /* networks sent through other peers' routes now (CONFIG_NBL_CLIENT_ROUTES) */
     uint32_t fwd_pass;     /* of acl_pass: packets forwarded to a routed network */
     int dns_names;         /* NetBird names known (CONFIG_NBL_DNS), see nbl_dns_lookup() */
 } nbl_status_t;

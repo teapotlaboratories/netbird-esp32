@@ -50,6 +50,7 @@ bool nbl_pb_decode_str(pb_istream_t *s, const pb_field_t *f, void **arg);
 #define NBL_NM_ADDR_CAP 20           /* "a.b.c.d/nn" */
 #define NBL_NM_MAX_SOURCES 4         /* IPv4 source prefixes per firewall rule (the server sends 1) */
 #define NBL_NM_MAX_ROUTES 8          /* IPv4 routes served by this device */
+#define NBL_NM_MAX_CROUTES 16        /* routes of other peers kept (one per routing peer and network) */
 #define NBL_NM_DNS_ZONES 4           /* zones whose domain is kept as a search domain */
 #define NBL_NM_DNS_NAME_CAP NBL_DNS_NAME_CAP
 
@@ -63,6 +64,16 @@ typedef struct {
     char key[NBL_NM_KEY_CAP];
     uint32_t ip4; /* overlay address (network byte order): the first IPv4 /32 in allowedIps */
 } nbl_nm_peer_t;
+
+/* A route served by another peer, IPv4 network routes only (not checked further here: see
+ * nbl_cr_check()). */
+typedef struct {
+    uint32_t net;    /* network byte order, host bits cleared */
+    uint8_t prefix;
+    uint32_t group;  /* nbl_cr_hash() of the NetID */
+    int64_t metric;
+    char peer[NBL_NM_KEY_CAP]; /* the routing peer's key */
+} nbl_nm_croute_t;
 
 typedef struct {
     /* Set by the caller, kept by nbl_netmap_decode(): */
@@ -115,6 +126,11 @@ typedef struct {
     int routes_mine;        /* of those, served by this device */
     int routes_unsupported; /* of routes_mine: IPv6, domain routes or unparsable: not served */
     int routes_truncated;   /* of routes_mine: over NBL_NM_MAX_ROUTES, not served */
+    /* Routes served by other peers (routes_total - routes_mine), IPv4 network routes: */
+    nbl_nm_croute_t croutes[NBL_NM_MAX_CROUTES];
+    int n_croutes;
+    int croutes_unsupported; /* IPv6, domain routes or unparsable: not used */
+    int croutes_truncated;   /* over NBL_NM_MAX_CROUTES: not used */
     /* Route firewall rules (forwarded traffic), with the same fail-closed rules as above: */
     int n_route_rules;      /* entries in route_rules[] */
     int rfw_total;

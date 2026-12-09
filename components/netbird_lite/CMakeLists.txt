@@ -2,6 +2,7 @@ idf_component_register(
     SRCS
         "src/nbl_acl.c"
         "src/nbl_ctrl.c"
+        "src/nbl_croute.c"
         "src/nbl_crypto.c"
         "src/nbl_dns.c"
         "src/nbl_dns_esp.c"
@@ -69,6 +70,10 @@ target_compile_definitions(${COMPONENT_LIB} PRIVATE
     PB_FIELD_32BIT=0
     WIREGUARD_MAX_PEERS=${CONFIG_NBL_MAX_PEERS}
 )
+if(CONFIG_NBL_CLIENT_ROUTES)
+    # ESP-IDF's IPv4 route hook is a strong symbol; nbl_wg.c wraps it to route other peers' networks
+    target_link_libraries(${COMPONENT_LIB} INTERFACE "-Wl,--wrap=ip4_route_src_hook")
+endif()
 # Vendored third-party code: silence known warnings and keep them from failing the build
 set_source_files_properties(
     "vendor/tweetnacl/tweetnacl.c"

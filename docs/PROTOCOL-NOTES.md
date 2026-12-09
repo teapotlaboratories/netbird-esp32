@@ -300,6 +300,51 @@ reference backend (`CONFIG_NBL_H2_NGHTTP2`).
 - **Several routing peers for one network:** a client picks one, by metric first and then
   preferring peers it reaches directly. A device that peers only reach through the relay loses
   to any directly connected routing peer of the same network.
+- `Route` (`NetworkMap.Routes`): `ID` 1, `Network` 2, `NetworkType` 3 (1 IPv4, 2 IPv6, 3
+  domain), `Peer` 4 (the routing peer's key), `Metric` 5, `Masquerade` 6, `NetID` 7, `Domains` 8,
+  `keepRoute` 9, `skipAutoApply` 10. The map carries one route per routing peer; routes with the
+  same `NetID` and network are one network with several routing peers (the official client's
+  `HAUniqueID`). A peer that serves one of them handles the whole group as a routing peer.
+- Client side (official client, `client/internal/routemanager`): the routing peer of a group is
+  chosen by connection status (connected, then idle; connecting peers are skipped), metric,
+  direct before relayed, then latency, with hysteresis: 30 s (`NB_HA_RELAYED_SWITCH_DELAY`) for
+  a switch that only gains a direct path, and a latency gain of at least max(20 ms, 20 %) after 30
+  s on the current peer. netbird-lite has no latency samples and leaves out that step. Prefixes
+  of /7 and shorter are refused (`vars.MinRangeBits`); exit nodes go through the route selector
+  (one at most, the user's choice or management's auto-apply). Control traffic (management,
+  signal, relay, STUN, WireGuard) is kept out of the tunnel by fwmark on Linux, otherwise by /32
+  exclusion routes through the original gateway.
+- netbird-lite: lwIP asks the IPv4 route hook (ESP-IDF's `ip4_route_src_hook`, a strong symbol,
+  so the component links with `--wrap`) before anything else, even the directly connected
+  networks, so the wrapper skips a destination on a network another interface is directly
+  connected to (the LAN wins, as in `ip4_route()`; a hardware test with a route for 10.66.0.0/16
+  sent LAN traffic into the tunnel before this check). It sends a destination in a chosen network
+  to the NetBird interface when the packet would leave with the overlay address (no source, any,
+  or the overlay address), never for sockets bound to the uplink address or for forwarded
+  packets. wireguard-lwip maps the
+  destination to the chosen peer (`nbl_wg_route_peer()`) and accepts replies from that network
+  from that peer only (`nbl_wg_route_src_ok()`), instead of growing each peer's allowed IPs.
+  Management, signal and relay TLS sockets are bound to the uplink netif (`SO_BINDTODEVICE`
+  through `esp_tls_cfg_t.if_name`); the shared UDP port's sends set a bypass flag.
+- Tested on the ESP32-S3 (2026-12-09) against the self-hosted test server (v0.85.0) with two
+  official clients (0.85.0) in Docker as routing peers for their Docker network (masquerade):
+  without the route the network was unreachable; with it, TCP to 172.18.0.1:80 worked (the bytes
+  showed up in the routing peer's WireGuard counters). A route for 192.168.0.0/16, which covers
+  the server, left management, signal and relay connected and recovered within 10 s after a
+  server restart, while TCP to the server's port 80 went through the tunnel. With a second
+  routing peer (metric 100 against 9999) the device used it, moved to the first one about 40 s
+  after it was stopped, and back at once when it returned. Also tested: routes enabled, disabled
+  and moved to a group without the device at runtime; a /24 inside the /16 through another peer
+  (longest prefix wins); exit node, /4, loopback, overlay and domain routes refused and logged; a
+  route for 10.66.0.0/16 around the device's LAN (LAN traffic stays on the LAN, the rest goes
+  through the tunnel); the device as routing peer for its LAN and as exit node of an official
+  client while using routes itself; its own LAN served by another peer too (not used). A third
+  official client on the VM's host network gave a direct path at the same metric: the device
+  moved to it 31 s after the route appeared, to the relayed peer 40 s after it was stopped, and
+  back 35 s after it returned. Before the probe that test failed: the idle direct peer sent no
+  keepalives (Linux WireGuard resets its keepalive timer on received packets, and ours came every
+  25 s), so it counted as not connected for long stretches. With the option off the routes are
+  logged as not used and the wrapper is not linked (3 KB less flash).
 
 ## DNS (NetworkMap.DNSConfig)
 
@@ -374,7 +419,8 @@ reference backend (`CONFIG_NBL_H2_NGHTTP2`).
 
 ## Open items
 
-1. More testing on real hardware: long-term runs, power saving, roaming.
+1. More testing on real hardware: long-term runs, power saving, roaming. The list per feature is
+   in [TESTING.md](TESTING.md).
 2. Foreign relay connections and the fallback to the next home relay URL are untested on
    hardware (needs a second relay server).
 3. Long-term run of an unattended device with `CONFIG_NBL_OFFLINE_REBOOT` (tested only with a
@@ -384,3 +430,7 @@ reference backend (`CONFIG_NBL_H2_NGHTTP2`).
 6. DNS: CNAME records, a primary nameserver group by default (now opt-in with
    `CONFIG_NBL_DNS_PRIMARY`, untested on hardware), answering DNS queries from peers (needed for
    domain routes on a routing peer, roadmap item 5).
+7. Routes of other peers: exit nodes (needs the server bypass for every outgoing connection the
+   application makes too, and a selection), domain routes, latency in the choice of routing peer,
+   and faster failover (the relay's notice that a peer left, ICE state) than the 40 s without a
+   packet from the routing peer.

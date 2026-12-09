@@ -48,6 +48,11 @@
 /* NBL: provided by netbird-lite (nbl_wg.c). The endpoint 127.0.0.1:<tag> means the NetBird relay
  * (tag = netbird-lite peer tag), any other address a direct UDP path from the shared port. */
 extern err_t nbl_wg_transport_send(const ip_addr_t *ip, u16_t port, struct pbuf *q);
+/* NBL: routes served by other peers. nbl_wg_route_peer() returns the routing peer chosen for a
+ * destination outside every allowed IP (or NULL); nbl_wg_route_src_ok() accepts a source address
+ * in a network routed through this peer. Both run in lwIP context. */
+extern struct wireguard_peer *nbl_wg_route_peer(struct wireguard_device *device, const ip4_addr_t *dest);
+extern bool nbl_wg_route_src_ok(struct wireguard_device *device, struct wireguard_peer *peer, const ip4_addr_t *src);
 
 #include <stdio.h> // TODO: Remove
 
@@ -202,6 +207,9 @@ static err_t wireguardif_output(struct netif *netif, struct pbuf *q, const ip4_a
 	struct wireguard_device *device = (struct wireguard_device *)netif->state;
 	// Send to peer that matches dest IP
 	struct wireguard_peer *peer = peer_lookup_by_allowed_ip(device, ipaddr);
+	if (!peer) {
+		peer = nbl_wg_route_peer(device, ipaddr); // NBL: a network routed through a peer
+	}
 	if (peer) {
 		return wireguardif_output_to_peer(netif, q, ipaddr, peer);
 	} else {
@@ -331,6 +339,11 @@ static void wireguardif_process_data_message(struct wireguard_device *device, st
 											break;
 										}
 									}
+								}
+								// NBL: replies from a network routed through this peer
+								if (!src_ok && nbl_wg_route_src_ok(device, peer, ip_2_ip4(&src_ip))) {
+									src_ok = true;
+									header_len = PP_NTOHS(IPH_LEN(iphdr));
 								}
 							}
 #endif /* LWIP_IPV4 */

@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 #include "nbl_h2.h"
 #include "netbird_lite.h"
+#include "nbl_wg.h"
 #include "nbl_grpc.h"
 
 #include <stdlib.h>
@@ -12,6 +13,7 @@
 #include "esp_log.h"
 #include "esp_timer.h"
 #include "esp_tls.h"
+#include "lwip/sockets.h" /* struct ifreq */
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 #include "mbedtls/ssl.h"
@@ -265,6 +267,10 @@ nbl_h2_t *nbl_h2_open(const char *host, int port, int timeout_ms)
         .crt_bundle_attach = esp_crt_bundle_attach,
         .timeout_ms = timeout_ms,
     };
+    struct ifreq ifr = {0};
+    if (nbl_wg_uplink_name(ifr.ifr_name, sizeof(ifr.ifr_name))) {
+        cfg.if_name = &ifr; /* never through a route of another peer */
+    }
     h->tls = esp_tls_init();
     bool ok = h->tls && esp_tls_conn_new_sync(host, strlen(host), port, &cfg, h->tls) == 1;
     if (!ok) {

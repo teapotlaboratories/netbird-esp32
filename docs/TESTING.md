@@ -1,0 +1,98 @@
+# Testing status
+
+What has been tested on hardware (ESP32-S3) and what is still to be tested, per feature. The
+details of each test are in [PROTOCOL-NOTES.md](PROTOCOL-NOTES.md). Host tests and fuzzers
+(`tests/host/run.sh`) cover the parsers, rules and route choice; this list is about the device.
+
+Test setup: the production NetBird server, and a self-hosted test server (v0.85.0) with
+official clients in Docker as test peers. The ESP32-S3 sits behind an isolated test access
+point with NAT.
+
+## For every change
+
+- [ ] Flash the production firmware and check the phone's exit node through the device.
+- [ ] Builds for the other chips (ESP32, ESP32-C6) are checked in CI only; run them on hardware
+      after larger changes.
+
+## Routing peer and exit node (`CONFIG_NBL_ROUTING`)
+
+Tested: routing for the access point's subnet behind NAT (ICMP, TCP, UDP from other peers);
+exit node for the phone (over 300,000 packets, heap stable); recovery after the upstream
+address changed (VPN switched on); routing peer and exit node while the device also uses routes
+of other peers.
+
+To test:
+- [ ] A run of several days as exit node.
+- [ ] Many parallel connections (NAPT table full) and throughput under load.
+- [ ] Policies limited to ports or protocols for routed networks.
+- [ ] Several networks served at once.
+- [ ] Roaming to another Wi-Fi access point, power saving.
+
+## Peers, GO_IDLE, peer limit
+
+To test:
+- [ ] An account with lazy connections on: GO_IDLE from official clients and the reconnect on
+      traffic, over a long run.
+- [ ] Close to the 64-peer limit on hardware (memory, connection setup time).
+
+## Direct connections (ICE, `CONFIG_NBL_DIRECT`)
+
+Tested: direct path through three NATs to the phone on mobile data (up 1.6 s after the answer);
+direct path to a peer on the next network (host candidate); loss of the direct path, back to
+the relay, and the direct path again when the peer returns.
+
+To test:
+- [ ] Symmetric NAT on both sides: the device must stay on the relay without errors.
+- [ ] Two peers on the same LAN as the device.
+- [ ] The phone switching between Wi-Fi and mobile data while connected directly.
+- [ ] Several STUN servers, one of them unreachable.
+- [ ] A run of several days with direct connections.
+
+## Several relay servers
+
+To test:
+- [ ] Connections to a foreign relay, the relay of another peer (needs a second relay server,
+      for example on the test server).
+- [ ] Fallback to the next home relay URL when the first one is down.
+
+## Offline reboot (`CONFIG_NBL_OFFLINE_REBOOT`)
+
+Tested: a 1-minute period and a 2-minute Wi-Fi outage.
+
+To test:
+- [ ] A long unattended run with the default period, and outages of the server alone (Wi-Fi up).
+
+## NetBird names (`CONFIG_NBL_DNS`)
+
+Tested: 47 names from 4 zones; short and full names, any case, a final dot; unknown and public
+names go on to the normal DNS.
+
+To test:
+- [ ] Names added, renamed and removed at runtime (peer renamed in the dashboard).
+- [ ] Zones close to the configured limits.
+
+## Nameserver groups (`CONFIG_NBL_DNS_NAMESERVERS`)
+
+Tested: a match-domain group (1.1.1.1 for `example.org`) with search domains; an answer without
+an A record is final; other domains go to the DHCP server; disabling the group at runtime.
+
+To test:
+- [ ] The primary group (`CONFIG_NBL_DNS_PRIMARY`).
+- [ ] Several servers in a group, the first one unreachable (2 s, then the next).
+- [ ] A server on a port other than 53.
+- [ ] Several groups with overlapping match domains (the longest must win).
+
+## Routes of other peers (`CONFIG_NBL_CLIENT_ROUTES`)
+
+Tested on the test server: route through a relayed and through a direct routing peer; a route
+that covers the server (the device stays connected); a route around the device's LAN (LAN
+traffic stays on the LAN); routes enabled, disabled and moved to another group at runtime;
+longest prefix across two routing peers; exit node, too-wide, loopback, overlay and domain
+routes refused; failover after 40 s, back to a better peer at once, to a peer that is only
+better by being direct after 30 s; the option off.
+
+To test:
+- [ ] The production firmware with the phone's exit node through the device again.
+- [ ] A routing peer on another network behind NAT (all test peers ran on the test VM).
+- [ ] A run of several hours with traffic through a route.
+- [ ] More than 3 routing peers, and the 16-network limit, on hardware.
