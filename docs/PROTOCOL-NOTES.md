@@ -512,6 +512,47 @@ reference backend (`CONFIG_NBL_H2_NGHTTP2`).
   registered on the test server with a setup key through the same `Login`), and slot swaps
   with a one-entry table (see TESTING.md).
 
+## Remote jobs (management.Job)
+
+- `rpc Job(stream EncryptedMessage) returns (stream EncryptedMessage)`, both directions sealed
+  like every management message. The client opens it after login and sends a `JobRequest` with
+  only an `ID` (a UUID string) as handshake, without half-closing; management then registers the
+  peer as reachable for jobs (`job.Manager.CreateJobChannel`). Without the stream the REST API
+  answers "peer not connected"; for a peer older than 0.64.0 (its reported version) it refuses
+  the job before that.
+- Management sends `JobRequest{ID, bundle=BundleParameters}`; the client answers with
+  `JobResponse{ID, status succeeded|failed, Reason, bundle=BundleResult{upload_key}}` on the same
+  stream. One pending job per peer (REST: "peer already has pending job"); a job still pending
+  when the stream ends is marked failed. Management shows the reason as
+  `Client error: '<Reason>'`.
+- `BundleParameters`: `bundle_for`/`bundle_for_time` (1-5 minutes in the API; the client caps at
+  60) wait before the bundle is built, `log_file_count` (number of rotated log files: one ring
+  here), `anonymize`, `anonymize_level` ("" or "default", anything else strict), `upload_url`
+  (empty: the default service).
+- Upload (`client/internal/debug/upload.go`): `GET <service>?id=<hex SHA-256 of the management
+  URL>` with `x-nb-client: netbird` answers `{"URL": ..., "Key": ...}` (Go escapes `&` as
+  `\u0026`), then `PUT` of the archive to `URL` (`Content-Type: application/octet-stream`),
+  expecting 200; `Key` is the upload key. The default service is
+  `https://upload.debug.netbird.io/upload-url` (presigned S3 URLs); the self-hosted
+  `upload-server` signs its own `/upload/<id>/<uuid>?exp=...&sig=...` URLs (15 minutes) and stores
+  in a directory or S3. Only https, also for the URL the service returns.
+- An official client refuses jobs unless started with `--allow-remote-jobs`
+  ("remote jobs are not enabled on this peer") and reports the setting as
+  `Flags.remoteJobsAllowed`. An MDM setting may override the upload URL; here
+  `CONFIG_NBL_JOB_UPLOAD_URL` does.
+- Anonymizer (`client/anonymize`): public IPv4 addresses from 198.51.100.0 upwards, internal ones
+  (RFC 1918, 100.64/10, 169.254/16) kept at the default level and from 198.18.0.0 at the strict
+  level; loopback, unspecified, multicast and a few well-known resolvers kept. Domains: the last
+  two labels become `anon-<5 random>.domain`; strict also replaces the labels in front
+  (`host-N`), and names under netbird.cloud, netbird.selfhosted and netbird.stage (`peer-N`; never
+  under netbird.io). MAC addresses become `02:00:00:xx:xx:xx` at both levels, full WireGuard keys
+  random keys at the strict level. netbird-lite also replaces the 8-character key prefixes its log
+  prints and its own name at the strict level, and keeps 255.x.x.x (netmasks).
+- Tested on the ESP32-S3 against the test server (0.85.0, `netbirdio/upload:0.85.0` behind its
+  traefik): bundles with and without anonymization at both levels, a 1-minute wait, an http and a
+  404 upload URL (failed with the reason), refusal without the option, the stream back after a
+  management restart. See TESTING.md.
+
 ## DNS (NetworkMap.DNSConfig)
 
 - `DNSConfig` (field 6 of `NetworkMap`): `ServiceEnable`, `NameServerGroups`, `CustomZones`. The

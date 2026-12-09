@@ -10,6 +10,12 @@
 #endif
 
 /* Enum definitions */
+typedef enum _management_JobStatus {
+    management_JobStatus_unknown_status = 0,
+    management_JobStatus_succeeded = 1,
+    management_JobStatus_failed = 2
+} management_JobStatus;
+
 /* Per-peer override of the account's lazy connection setting */
 typedef enum _management_LazyState {
     management_LazyState_LazyStateDefault = 0,
@@ -132,6 +138,42 @@ typedef struct _management_SyncMetaRequest {
     bool has_meta;
     management_PeerSystemMeta meta;
 } management_SyncMetaRequest;
+
+typedef struct _management_BundleParameters {
+    bool bundle_for;
+    int64_t bundle_for_time;
+    int32_t log_file_count;
+    bool anonymize;
+    char anonymize_level[16];
+    char upload_url[256];
+} management_BundleParameters;
+
+typedef PB_BYTES_ARRAY_T(64) management_JobRequest_ID_t;
+/* Remote jobs (Job stream): management sends JobRequest, the peer answers with JobResponse.
+ The first message the peer sends is a JobRequest with only an ID (handshake). */
+typedef struct _management_JobRequest {
+    management_JobRequest_ID_t ID;
+    pb_size_t which_workload_parameters;
+    union {
+        management_BundleParameters bundle;
+    } workload_parameters;
+} management_JobRequest;
+
+typedef struct _management_BundleResult {
+    char upload_key[160];
+} management_BundleResult;
+
+typedef PB_BYTES_ARRAY_T(64) management_JobResponse_ID_t;
+typedef PB_BYTES_ARRAY_T(128) management_JobResponse_Reason_t;
+typedef struct _management_JobResponse {
+    management_JobResponse_ID_t ID;
+    management_JobStatus status;
+    management_JobResponse_Reason_t Reason;
+    pb_size_t which_workload_results;
+    union {
+        management_BundleResult bundle;
+    } workload_results;
+} management_JobResponse;
 
 typedef struct _management_HostConfig {
     pb_callback_t uri;
@@ -290,6 +332,10 @@ extern "C" {
 #endif
 
 /* Helper constants for enums */
+#define _management_JobStatus_MIN management_JobStatus_unknown_status
+#define _management_JobStatus_MAX management_JobStatus_failed
+#define _management_JobStatus_ARRAYSIZE ((management_JobStatus)(management_JobStatus_failed+1))
+
 #define _management_LazyState_MIN management_LazyState_LazyStateDefault
 #define _management_LazyState_MAX management_LazyState_LazyStateEager
 #define _management_LazyState_ARRAYSIZE ((management_LazyState)(management_LazyState_LazyStateEager+1))
@@ -318,6 +364,11 @@ extern "C" {
 
 #define management_DeviceAuthorizationFlow_Provider_ENUMTYPE management_DeviceAuthorizationFlow_provider
 
+
+
+
+
+#define management_JobResponse_status_ENUMTYPE management_JobStatus
 
 
 
@@ -357,6 +408,10 @@ extern "C" {
 #define management_ProviderConfig_init_default   {"", "", "", "", "", 0}
 #define management_SyncRequest_init_default      {false, management_PeerSystemMeta_init_default}
 #define management_SyncMetaRequest_init_default  {false, management_PeerSystemMeta_init_default}
+#define management_JobRequest_init_default       {{0, {0}}, 0, {management_BundleParameters_init_default}}
+#define management_JobResponse_init_default      {{0, {0}}, _management_JobStatus_MIN, {0, {0}}, 0, {management_BundleResult_init_default}}
+#define management_BundleParameters_init_default {0, 0, 0, 0, "", ""}
+#define management_BundleResult_init_default     {""}
 #define management_HostConfig_init_default       {{{NULL}, NULL}, 0}
 #define management_RelayConfig_init_default      {{{NULL}, NULL}, {{NULL}, NULL}, {{NULL}, NULL}}
 #define management_NetbirdConfig_init_default    {{{NULL}, NULL}, false, management_HostConfig_init_default, false, management_RelayConfig_init_default}
@@ -385,6 +440,10 @@ extern "C" {
 #define management_ProviderConfig_init_zero      {"", "", "", "", "", 0}
 #define management_SyncRequest_init_zero         {false, management_PeerSystemMeta_init_zero}
 #define management_SyncMetaRequest_init_zero     {false, management_PeerSystemMeta_init_zero}
+#define management_JobRequest_init_zero          {{0, {0}}, 0, {management_BundleParameters_init_zero}}
+#define management_JobResponse_init_zero         {{0, {0}}, _management_JobStatus_MIN, {0, {0}}, 0, {management_BundleResult_init_zero}}
+#define management_BundleParameters_init_zero    {0, 0, 0, 0, "", ""}
+#define management_BundleResult_init_zero        {""}
 #define management_HostConfig_init_zero          {{{NULL}, NULL}, 0}
 #define management_RelayConfig_init_zero         {{{NULL}, NULL}, {{NULL}, NULL}, {{NULL}, NULL}}
 #define management_NetbirdConfig_init_zero       {{{NULL}, NULL}, false, management_HostConfig_init_zero, false, management_RelayConfig_init_zero}
@@ -454,6 +513,19 @@ extern "C" {
 #define management_DeviceAuthorizationFlow_ProviderConfig_tag 2
 #define management_SyncRequest_meta_tag          1
 #define management_SyncMetaRequest_meta_tag      1
+#define management_BundleParameters_bundle_for_tag 1
+#define management_BundleParameters_bundle_for_time_tag 2
+#define management_BundleParameters_log_file_count_tag 3
+#define management_BundleParameters_anonymize_tag 4
+#define management_BundleParameters_anonymize_level_tag 5
+#define management_BundleParameters_upload_url_tag 6
+#define management_JobRequest_ID_tag             1
+#define management_JobRequest_bundle_tag         10
+#define management_BundleResult_upload_key_tag   1
+#define management_JobResponse_ID_tag            1
+#define management_JobResponse_status_tag        2
+#define management_JobResponse_Reason_tag        3
+#define management_JobResponse_bundle_tag        10
 #define management_HostConfig_uri_tag            1
 #define management_HostConfig_protocol_tag       2
 #define management_RelayConfig_urls_tag          1
@@ -629,6 +701,37 @@ X(a, STATIC,   OPTIONAL, MESSAGE,  meta,              1)
 #define management_SyncMetaRequest_CALLBACK NULL
 #define management_SyncMetaRequest_DEFAULT NULL
 #define management_SyncMetaRequest_meta_MSGTYPE management_PeerSystemMeta
+
+#define management_JobRequest_FIELDLIST(X, a) \
+X(a, STATIC,   SINGULAR, BYTES,    ID,                1) \
+X(a, STATIC,   ONEOF,    MESSAGE,  (workload_parameters,bundle,workload_parameters.bundle),  10)
+#define management_JobRequest_CALLBACK NULL
+#define management_JobRequest_DEFAULT NULL
+#define management_JobRequest_workload_parameters_bundle_MSGTYPE management_BundleParameters
+
+#define management_JobResponse_FIELDLIST(X, a) \
+X(a, STATIC,   SINGULAR, BYTES,    ID,                1) \
+X(a, STATIC,   SINGULAR, UENUM,    status,            2) \
+X(a, STATIC,   SINGULAR, BYTES,    Reason,            3) \
+X(a, STATIC,   ONEOF,    MESSAGE,  (workload_results,bundle,workload_results.bundle),  10)
+#define management_JobResponse_CALLBACK NULL
+#define management_JobResponse_DEFAULT NULL
+#define management_JobResponse_workload_results_bundle_MSGTYPE management_BundleResult
+
+#define management_BundleParameters_FIELDLIST(X, a) \
+X(a, STATIC,   SINGULAR, BOOL,     bundle_for,        1) \
+X(a, STATIC,   SINGULAR, INT64,    bundle_for_time,   2) \
+X(a, STATIC,   SINGULAR, INT32,    log_file_count,    3) \
+X(a, STATIC,   SINGULAR, BOOL,     anonymize,         4) \
+X(a, STATIC,   SINGULAR, STRING,   anonymize_level,   5) \
+X(a, STATIC,   SINGULAR, STRING,   upload_url,        6)
+#define management_BundleParameters_CALLBACK NULL
+#define management_BundleParameters_DEFAULT NULL
+
+#define management_BundleResult_FIELDLIST(X, a) \
+X(a, STATIC,   SINGULAR, STRING,   upload_key,        1)
+#define management_BundleResult_CALLBACK NULL
+#define management_BundleResult_DEFAULT NULL
 
 #define management_HostConfig_FIELDLIST(X, a) \
 X(a, CALLBACK, SINGULAR, STRING,   uri,               1) \
@@ -810,6 +913,10 @@ extern const pb_msgdesc_t management_DeviceAuthorizationFlow_msg;
 extern const pb_msgdesc_t management_ProviderConfig_msg;
 extern const pb_msgdesc_t management_SyncRequest_msg;
 extern const pb_msgdesc_t management_SyncMetaRequest_msg;
+extern const pb_msgdesc_t management_JobRequest_msg;
+extern const pb_msgdesc_t management_JobResponse_msg;
+extern const pb_msgdesc_t management_BundleParameters_msg;
+extern const pb_msgdesc_t management_BundleResult_msg;
 extern const pb_msgdesc_t management_HostConfig_msg;
 extern const pb_msgdesc_t management_RelayConfig_msg;
 extern const pb_msgdesc_t management_NetbirdConfig_msg;
@@ -840,6 +947,10 @@ extern const pb_msgdesc_t management_LoginResponse_msg;
 #define management_ProviderConfig_fields &management_ProviderConfig_msg
 #define management_SyncRequest_fields &management_SyncRequest_msg
 #define management_SyncMetaRequest_fields &management_SyncMetaRequest_msg
+#define management_JobRequest_fields &management_JobRequest_msg
+#define management_JobResponse_fields &management_JobResponse_msg
+#define management_BundleParameters_fields &management_BundleParameters_msg
+#define management_BundleResult_fields &management_BundleResult_msg
 #define management_HostConfig_fields &management_HostConfig_msg
 #define management_RelayConfig_fields &management_RelayConfig_msg
 #define management_NetbirdConfig_fields &management_NetbirdConfig_msg
@@ -881,9 +992,13 @@ extern const pb_msgdesc_t management_LoginResponse_msg;
 /* management_SyncResponse_size depends on runtime parameters */
 /* management_LoginResponse_size depends on runtime parameters */
 #define MANAGEMENT_NBL_MGMT_PB_H_MAX_SIZE        management_DeviceAuthorizationFlow_size
+#define management_BundleParameters_size         301
+#define management_BundleResult_size             162
 #define management_DeviceAuthorizationFlow_size  753
 #define management_Empty_size                    0
 #define management_Flags_size                    36
+#define management_JobRequest_size               370
+#define management_JobResponse_size              364
 #define management_NetworkAddress_size           40
 #define management_PortInfo_size                 14
 #define management_PortRange_size                12

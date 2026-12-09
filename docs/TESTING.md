@@ -60,6 +60,24 @@ To test:
 - [ ] A user pending approval or blocked; a token of another user for an existing peer.
 - [ ] Peer approval on, and the provider not reachable while the device waits.
 
+## Remote jobs (`CONFIG_NBL_REMOTE_JOBS`)
+
+Tested on the test server with NetBird's upload server (`netbirdio/upload:0.85.0`, local
+directory, behind the server's traefik), jobs created with the REST API: a bundle without
+anonymization (6 files, valid zip, 7 KB, done 2 s after the request), the default and the strict
+level (strict: no server name, key, key prefix, device name, internal address or MAC address
+left), `bundle_for` 1 minute (uploaded after 65 s), an `http://` upload URL and one answering 404
+(failed with the reason in the job), the option off (refused, `remote_jobs_allowed` false), the
+Job stream back after a restart of the management container and a job right after it. The host
+tests check the zip with Python's zipfile; `fuzz_anon` fuzzes the anonymizer.
+
+To test:
+- [ ] "Create Debug Bundle" in the dashboard (uploads to NetBird's service unless
+  `CONFIG_NBL_JOB_UPLOAD_URL` is set).
+- [ ] A board without PSRAM (ESP32-C6): memory while a bundle is built and uploaded.
+- [ ] A large log (`CONFIG_NBL_JOB_LOG_KB` 256) and a slow uplink.
+- [ ] Management older than 0.64.0 (stream unimplemented: logged once, not reopened).
+
 ## More peers than slots (`CONFIG_NBL_MAX_PEERS`, `CONFIG_NBL_MAP_PEERS`)
 
 Tested on the test server: 102 peers (100 placeholders registered with a setup key) in a

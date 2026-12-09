@@ -262,6 +262,40 @@ menu "netbird-lite"
             bootloader_random_disable(). Do not enable it if the application uses the ADC
             or the RF subsystem while nbl_start() runs for the first time.
 
+    config NBL_REMOTE_JOBS
+        bool "Remote jobs: debug bundles requested from the dashboard"
+        default n
+        help
+            The device always opens the Job stream, as the official client does. With this option
+            it runs the jobs management sends: a debug bundle (status, network map summary,
+            settings, system data and the last log lines, anonymized if the request says so) that
+            it uploads to an upload service, and management shows the upload key. Without it every
+            job is refused ("remote jobs are not enabled on this peer"), like an official client
+            without --allow-remote-jobs. The metadata tells management which one it is.
+
+            The upload goes to the service the request names, or NetBird's own
+            (upload.debug.netbird.io, meant for NetBird's support) if it names none: set
+            NBL_JOB_UPLOAD_URL to keep bundles on your own upload server. Costs a ring buffer of
+            NBL_JOB_LOG_KB (PSRAM if there is some), about 30 KB of internal RAM while a bundle is
+            uploaded (TLS) and twice the bundle's size while it is built.
+
+    config NBL_JOB_LOG_KB
+        int "Log kept for debug bundles (KB)"
+        depends on NBL_REMOTE_JOBS
+        range 2 512
+        default 16
+        help
+            The last log lines of every task (esp_log), kept from nbl_start() on. They still go to
+            the normal output too.
+
+    config NBL_JOB_UPLOAD_URL
+        string "Upload service for debug bundles (overrides the request's)"
+        depends on NBL_REMOTE_JOBS
+        default ""
+        help
+            https URL of an upload service (NetBird's upload-server, path /upload-url). Empty: the
+            URL in the job request, or NetBird's own service if it names none.
+
     config NBL_CTRL_STACK
         int "Control task stack size (bytes)"
         default 10240

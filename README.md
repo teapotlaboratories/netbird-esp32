@@ -31,7 +31,7 @@ the Apache-2.0 license in case it is useful to you too.
 
 | Part | Implementation | Purpose |
 |---|---|---|
-| Management | gRPC over HTTP/2 over TLS, payloads sealed with NaCl box | `GetServerKey`, `Login` with a setup key or an SSO token, `Sync` stream (network map, peers, firewall rules, relay tokens), `SyncMeta` |
+| Management | gRPC over HTTP/2 over TLS, payloads sealed with NaCl box | `GetServerKey`, `Login` with a setup key or an SSO token, `Sync` stream (network map, peers, firewall rules, relay tokens), `SyncMeta`, `Job` stream |
 | Signal | gRPC, NaCl box | offer/answer with remote peers (`ConnectStream` to receive, unary `Send` to send) |
 | HTTP/2 | own minimal client (`nbl_h2p`, HPACK + Huffman, ~15 KB); nghttp2 selectable | RFC 9113 / RFC 7541 subset needed for gRPC |
 | Relay | WebSocket (RFC 6455) over TLS, NetBird relay protocol | carries the WireGuard packets; authenticated with the HMAC token from management |
@@ -43,6 +43,7 @@ the Apache-2.0 license in case it is useful to you too.
 | Domain routes | the routing peer's DNS forwarder, lwIP resolve and route hooks (`CONFIG_NBL_DOMAIN_ROUTES`) | `api.example.com` from the device goes through the routing peer of a route for `*.example.com` |
 | SSO login | OAuth 2.0 device authorization grant (RFC 8628) over HTTPS/1.1 (`CONFIG_NBL_SSO`) | a device without a setup key shows a URL and a code; a person confirms it with the identity provider |
 | Peer metadata | `PeerSystemMeta` with every login and sync, `SyncMeta` when the addresses change (`CONFIG_NBL_META_DETAILS`) | the dashboard shows the device's addresses, chip and settings; network range posture checks match its LAN |
+| Remote jobs | `Job` stream, a zip archive uploaded over HTTPS (`CONFIG_NBL_REMOTE_JOBS`) | "Create Debug Bundle" in the dashboard collects the device's status, network map, settings and last log lines, anonymized on request |
 
 Once connected, the device has a normal lwIP interface with its NetBird address. Sockets,
 `esp_http_server`, MQTT clients and everything else work over it unchanged.
@@ -181,6 +182,9 @@ Kconfig (`idf.py menuconfig` -> *netbird-lite*):
 | `NBL_MAP_PEERS` | 64 | peers remembered from the network map (at least `NBL_MAX_PEERS`), 52 bytes each; the rest [wait for a slot](#more-peers-than-slots) |
 | `NBL_SSO` | y | [SSO login](#sso-login) with the device flow when there is no setup key or the SSO session expired; about 7 KB of flash |
 | `NBL_META_DETAILS` | y | report network addresses, MACs, chip and factory MAC to management, see [Peer metadata](#peer-metadata); about 1.5 KB of flash |
+| `NBL_REMOTE_JOBS` | n | run [remote jobs](#remote-jobs-debug-bundles) (debug bundles); off: refuse them. About 15 KB of flash |
+| `NBL_JOB_LOG_KB` | 16 | log kept for debug bundles (2-512 KB, PSRAM if there is some) |
+| `NBL_JOB_UPLOAD_URL` | "" | your own upload service for debug bundles, overrides the request's |
 | `NBL_DIRECT` | y | direct peer-to-peer connections (ICE over UDP); off: relay only |
 | `NBL_WG_PORT` | 51820 | UDP port for direct connections (WireGuard and STUN share it) |
 | `NBL_RELAY_CONNS` | 2 | relay server connections: home plus relays of peers (1-8); each extra one is opened only while needed, ~27 KB buffers + TLS + task (ESP32-S3 example: 4) |
@@ -399,6 +403,36 @@ Posture checks, as management evaluates them for this device:
 - **Location**: from the public address, on the server; nothing on the device.
 - **Process** and **certificate** checks: not supported; a policy with one of them excludes the
   device.
+
+## Remote jobs (debug bundles)
+
+In the dashboard a peer has a "Remote Jobs" tab with "Create Debug Bundle" (also
+`POST /api/peers/{id}/jobs`). Management sends the job over the `Job` stream, which the device keeps
+open as the official client does, and shows the result: an upload key for the bundle, or why it
+failed.
+
+- Without `CONFIG_NBL_REMOTE_JOBS` (the default) every job is refused with "remote jobs are not
+  enabled on this peer", as by an official client without `--allow-remote-jobs`; nothing leaves the
+  device.
+- With it, the device builds a zip archive with the official client's file names, the contents in
+  its own terms: `README.txt`, `status.txt` (peers, connection types, relays, counters, as
+  `netbird status -d`), `network_map.txt` (remembered peers, routes of other peers, domain
+  routes), `config.txt` (management URL, name, public key, build settings; never the setup key or
+  a private key), `system.txt` (chip, uptime, memory, network interfaces) and `client.log`, the
+  last `CONFIG_NBL_JOB_LOG_KB` (16) KB of log lines from every task, kept from `nbl_start()` on.
+- "Collect logs for N minutes" waits that long (at most 60) before the bundle is built.
+- "Anonymize" follows the official client's rules: public addresses, MAC addresses and the domains
+  of the servers, relays and routes are replaced at both levels; the strict level replaces
+  internal addresses (RFC 1918, CGNAT, link-local), the device's name and every key (also the
+  8-character form the log prints) too. The same value gets the same placeholder throughout the
+  bundle.
+- The bundle goes to the upload service the request names, or NetBird's own
+  (`upload.debug.netbird.io`, meant for NetBird's support) if it names none, which is what the
+  dashboard does. To keep bundles on your own server, run NetBird's `upload-server`
+  (`netbirdio/upload` image, local directory or S3) behind TLS and set `CONFIG_NBL_JOB_UPLOAD_URL`
+  to its `https://.../upload-url`; it overrides the request's URL. Only https URLs are used.
+- The upload runs in a task of its own (about 30 KB of internal RAM for TLS while it lasts); the
+  connections are served meanwhile. A bundle of the test device is 7 to 8 KB.
 
 ## NetBird names
 

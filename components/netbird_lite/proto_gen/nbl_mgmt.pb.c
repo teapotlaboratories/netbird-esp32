@@ -36,6 +36,18 @@ PB_BIND(management_SyncRequest, management_SyncRequest, 2)
 PB_BIND(management_SyncMetaRequest, management_SyncMetaRequest, 2)
 
 
+PB_BIND(management_JobRequest, management_JobRequest, 2)
+
+
+PB_BIND(management_JobResponse, management_JobResponse, 2)
+
+
+PB_BIND(management_BundleParameters, management_BundleParameters, 2)
+
+
+PB_BIND(management_BundleResult, management_BundleResult, AUTO)
+
+
 PB_BIND(management_HostConfig, management_HostConfig, AUTO)
 
 
@@ -88,6 +100,8 @@ PB_BIND(management_SyncResponse, management_SyncResponse, 2)
 
 
 PB_BIND(management_LoginResponse, management_LoginResponse, AUTO)
+
+
 
 
 

@@ -8,6 +8,13 @@ All notable changes to this project are documented here. The format follows
 
 ### Added
 
+- Remote jobs: the device keeps management's `Job` stream open, as the official client does.
+  With `CONFIG_NBL_REMOTE_JOBS` (off by default) "Create Debug Bundle" in the dashboard gets a zip
+  archive with the device's status, network map summary, settings, system data and the last
+  `CONFIG_NBL_JOB_LOG_KB` (16) KB of log lines, anonymized at the default or strict level as the
+  official client does it, and uploaded to the request's upload service or
+  `CONFIG_NBL_JOB_UPLOAD_URL`. Without it jobs are refused with the official client's reason.
+  The metadata reports the setting (`remoteJobsAllowed`).
 - More peers than table slots: peers of the network map beyond `CONFIG_NBL_MAX_PEERS` wait
   (`CONFIG_NBL_MAP_PEERS`, 64) and get a slot when they offer a connection or the device sends
   to them, taking the slot of a peer without a session (idle lazy peers first). Routing peers of

@@ -75,3 +75,12 @@ management.DNSConfig.NameServerGroups     type:FT_CALLBACK
 management.NameServerGroup.NameServers    type:FT_CALLBACK
 management.NameServerGroup.Domains        type:FT_CALLBACK
 management.NameServer.IP                  type:FT_CALLBACK
+
+# Remote jobs. A request with a longer ID or upload URL cannot be decoded and gets no answer:
+# management marks it failed when the stream ends.
+management.JobRequest.ID                   max_size:64
+management.JobResponse.ID                  max_size:64
+management.JobResponse.Reason              max_size:128
+management.BundleParameters.anonymize_level max_size:16
+management.BundleParameters.upload_url     max_size:256
+management.BundleResult.upload_key         max_size:160

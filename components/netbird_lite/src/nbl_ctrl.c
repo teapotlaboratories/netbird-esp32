@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 // Control plane: management (login/sync), signal (offer/answer), peer table, wiring to relay and WireGuard.
 #include <arpa/inet.h>
+#include <stdarg.h>
+#include <stdio.h>
 #include <netdb.h>
 #include <stdlib.h>
 #include <string.h>
@@ -21,11 +23,15 @@
 #include "freertos/semphr.h"
 #include "freertos/task.h"
 #include "netbird_lite.h"
+#include "nbl_bundle.h"
 #include "nbl_croute.h"
 #include "nbl_crypto.h"
 #include "nbl_dns_esp.h"
 #include "nbl_fwd.h"
 #include "nbl_h2.h"
+#if CONFIG_NBL_REMOTE_JOBS
+#include "nbl_jobs_esp.h"
+#endif
 #include "nbl_meta.h"
 #include "nbl_netmap.h"
 #include "nbl_relay.h"
@@ -66,8 +72,10 @@ static const char *TAG = "nbl";
  *     (network_map/controller/controller.go, x/mod/semver)                      this device (no DNS here)
  *   native SSH companion rule 22022 (firewall_helpers.go)        >= 0.60.0      only for peers with the
  *                                                                               SSH server flag: none
- *   remote jobs (management/server/peer.go)                      >= 0.64.0      offered by the dashboard,
- *                                                                               fail (no job stream)
+ *   remote jobs (management/server/peer.go)                      >= 0.64.0      Job stream open: debug
+ *                                                                               bundles with
+ *                                                                               CONFIG_NBL_REMOTE_JOBS,
+ *                                                                               refused without
  *   posture check "NetBird version" (admin-configured)           >= minimum     passes up to 0.85.0
  *
  * "development", "dev-" and "ci-" versions pass every gate, so they must not be used. Re-check
@@ -234,6 +242,22 @@ static struct {
     int64_t meta_check_us;       /* next look at the addresses (tick) */
     bool meta_inflight;          /* SyncMeta call open */
     bool meta_resend;            /* the last SyncMeta failed */
+    /* remote jobs: the Job stream, a refusal to send, the job in progress */
+    nbl_stream_t *job_s;
+    uint32_t job_gen;            /* counts the Job streams: a result goes only to the stream it came on */
+    bool job_unsupported;        /* management answered UNIMPLEMENTED: not again this session */
+    int64_t job_next_us, job_retry_us, job_open_us;
+    uint8_t job_refuse_id[64];
+    size_t job_refuse_len;       /* > 0: send a refusal with job_refuse as the reason */
+    const char *job_refuse;
+    struct {
+        enum { JOB_NONE, JOB_WAIT, JOB_UPLOAD } state;
+        uint8_t id[64];
+        size_t id_len;
+        uint32_t gen;
+        int64_t run_at_us;
+        management_BundleParameters p;
+    } job;
     uint32_t my_ip;
     uint8_t my_prefix;
     bool ip_set;
@@ -442,8 +466,7 @@ static void fill_meta(management_PeerSystemMeta *m)
     nbl_wg_netif_addrs(&C.meta_addrs);
     nbl_meta_set_addrs(m, &C.meta_addrs);
 #endif
-    /* What this build does, in the official client's terms. Not supported: Rosenpass, SSH, IPv6,
-     * remote jobs. */
+    /* What this build does, in the official client's terms. Not supported: Rosenpass, SSH, IPv6. */
     m->has_flags = true;
     management_Flags *f = &m->flags;
     f->disableIPv6 = true;
@@ -461,6 +484,9 @@ static void fill_meta(management_PeerSystemMeta *m)
 #endif
 #if CONFIG_NBL_LAZY_ON
     f->lazyConnectionEnabled = true; /* upstream: the local opt-in, not the account setting */
+#endif
+#if CONFIG_NBL_REMOTE_JOBS
+    f->remoteJobsAllowed = true; /* the dashboard shows peers that did not opt in */
 #endif
 }
 
@@ -2473,6 +2499,567 @@ static void meta_service(int64_t now)
 }
 #endif
 
+/* ============================== Remote jobs ============================== */
+
+/* The Job stream (management.Job): management sends a job, the device answers on the same stream.
+ * Only debug bundles exist. Opened as the official client does it, also without
+ * CONFIG_NBL_REMOTE_JOBS: every job is then refused with the official client's reason, so the
+ * dashboard says why instead of "peer not connected". One job at a time. */
+#define JOB_RETRY_MIN_US (30LL * 1000000)
+#define JOB_RETRY_MAX_US (300LL * 1000000)
+#define JOB_STABLE_US (60LL * 1000000)
+#define JOB_WAIT_MAX_MIN 60 /* the official client's cap for "bundle for" */
+#define BUNDLE_DEFAULT_URL "https://upload.debug.netbird.io/upload-url"
+
+static void job_on_close(void *ctx, int st, const char *gm, uint32_t err)
+{
+    (void)ctx;
+    (void)err;
+    int64_t now = esp_timer_get_time();
+    C.job_s = NULL;
+    C.job_gen++;
+    if (C.job.state == JOB_WAIT) {
+        C.job.state = JOB_NONE; /* management fails a pending job when its stream ends */
+    }
+    C.job_refuse_len = 0;
+    if (st == 12) { /* UNIMPLEMENTED */
+        C.job_unsupported = true;
+        ESP_LOGW(TAG, "Management does not support remote jobs (older than 0.64.0)");
+        return;
+    }
+    if (now - C.job_open_us > JOB_STABLE_US) {
+        C.job_retry_us = JOB_RETRY_MIN_US;
+    }
+    C.job_next_us = now + C.job_retry_us;
+    ESP_LOGW(TAG, "Job stream closed (grpc %d): %s, reopening in %d s", st, gm ? gm : "",
+             (int)(C.job_retry_us / 1000000));
+    C.job_retry_us = C.job_retry_us * 2 > JOB_RETRY_MAX_US ? JOB_RETRY_MAX_US : C.job_retry_us * 2;
+}
+
+static int job_send(const management_JobResponse *r)
+{
+    uint8_t buf[management_JobResponse_size];
+    pb_ostream_t os = pb_ostream_from_buffer(buf, sizeof(buf));
+    size_t el;
+    uint8_t *env = pb_encode(&os, management_JobResponse_fields, r) ? mgmt_envelope(buf, os.bytes_written, &el) : NULL;
+    int rc = env && C.job_s ? nbl_h2_send(C.job_s, env, el, false) : -1;
+    free(env);
+    return rc;
+}
+
+static void job_answer(const uint8_t *id, size_t id_len, bool ok, const char *reason, const char *key)
+{
+    management_JobResponse r = management_JobResponse_init_zero;
+    memcpy(r.ID.bytes, id, id_len);
+    r.ID.size = (pb_size_t)id_len;
+    r.status = ok ? management_JobStatus_succeeded : management_JobStatus_failed;
+    if (ok) {
+        r.which_workload_results = management_JobResponse_bundle_tag;
+        strlcpy(r.workload_results.bundle.upload_key, key, sizeof(r.workload_results.bundle.upload_key));
+    } else if (reason) {
+        size_t l = strlen(reason);
+        l = l < sizeof(r.Reason.bytes) ? l : sizeof(r.Reason.bytes);
+        memcpy(r.Reason.bytes, reason, l);
+        r.Reason.size = (pb_size_t)l;
+    }
+    if (job_send(&r) < 0) {
+        ESP_LOGW(TAG, "Cannot send the job's result to management");
+    }
+}
+
+static void job_on_msg(void *ctx, const uint8_t *msg, size_t len)
+{
+    (void)ctx;
+    size_t pl;
+    const uint8_t *pt = mgmt_open((uint8_t *)msg, len, &pl);
+    management_JobRequest rq = management_JobRequest_init_zero;
+    pb_istream_t is = pb_istream_from_buffer(pt, pt ? pl : 0);
+    if (!pt || !pb_decode(&is, management_JobRequest_fields, &rq)) {
+        ESP_LOGW(TAG, "Unreadable job from management");
+        return;
+    }
+    if (rq.ID.size == 0) {
+        return;
+    }
+    const char *refuse = NULL;
+#if CONFIG_NBL_REMOTE_JOBS
+    if (rq.which_workload_parameters != management_JobRequest_bundle_tag) {
+        refuse = "job not implemented";
+    } else if (C.job.state != JOB_NONE) {
+        refuse = "another job is still running";
+    }
+#else
+    refuse = "remote jobs are not enabled on this peer";
+#endif
+    if (refuse) {
+        ESP_LOGW(TAG, "Refusing remote job: %s", refuse);
+        memcpy(C.job_refuse_id, rq.ID.bytes, rq.ID.size);
+        C.job_refuse_len = rq.ID.size;
+        C.job_refuse = refuse;
+        return;
+    }
+#if CONFIG_NBL_REMOTE_JOBS
+    const management_BundleParameters *b = &rq.workload_parameters.bundle;
+    memcpy(C.job.id, rq.ID.bytes, rq.ID.size);
+    C.job.id_len = rq.ID.size;
+    C.job.p = *b;
+    C.job.gen = C.job_gen;
+    int64_t wait_min = b->bundle_for ? b->bundle_for_time : 0;
+    wait_min = wait_min < 0 ? 0 : wait_min > JOB_WAIT_MAX_MIN ? JOB_WAIT_MAX_MIN : wait_min;
+    C.job.run_at_us = esp_timer_get_time() + wait_min * 60 * 1000000LL;
+    C.job.state = JOB_WAIT;
+    /* the upload URL can carry credentials: not logged */
+    ESP_LOGI(TAG, "Remote job: debug bundle (anonymize %s, level %s, logs of the next %d min first)",
+             b->anonymize ? "yes" : "no", b->anonymize_level[0] ? b->anonymize_level : "default", (int)wait_min);
+#endif
+}
+
+static void job_open(int64_t now)
+{
+    /* handshake: a JobRequest with only an ID, as the official client sends it */
+    uint8_t r[16];
+    esp_fill_random(r, sizeof(r));
+    r[6] = (r[6] & 0x0f) | 0x40;
+    r[8] = (r[8] & 0x3f) | 0x80;
+    management_JobRequest hello = management_JobRequest_init_zero;
+    hello.ID.size = (pb_size_t)snprintf((char *)hello.ID.bytes, sizeof(hello.ID.bytes),
+                                        "%02x%02x%02x%02x-%02x%02x-%02x%02x-%02x%02x-%02x%02x%02x%02x%02x%02x",
+                                        r[0], r[1], r[2], r[3], r[4], r[5], r[6], r[7], r[8], r[9], r[10], r[11],
+                                        r[12], r[13], r[14], r[15]);
+    uint8_t buf[management_JobRequest_size];
+    pb_ostream_t os = pb_ostream_from_buffer(buf, sizeof(buf));
+    size_t el;
+    uint8_t *env = pb_encode(&os, management_JobRequest_fields, &hello) ? mgmt_envelope(buf, os.bytes_written, &el)
+                                                                         : NULL;
+    nbl_stream_cb_t cb = {.on_msg = job_on_msg, .on_close = job_on_close};
+    C.job_open_us = now;
+    C.job_next_us = now + C.job_retry_us;
+    nbl_stream_t *st = env ? nbl_h2_call(C.mgmt, PATH_MGMT "Job", NULL, NULL, &cb, NULL) : NULL;
+    if (st && nbl_h2_send(st, env, el, false) == 0) {
+        C.job_s = st;
+#if CONFIG_NBL_REMOTE_JOBS
+        ESP_LOGI(TAG, "Job stream open (remote jobs allowed)");
+#else
+        ESP_LOGI(TAG, "Job stream open (remote jobs refused: CONFIG_NBL_REMOTE_JOBS is off)");
+#endif
+    }
+    free(env);
+}
+
+#if CONFIG_NBL_REMOTE_JOBS
+/* ----- the debug bundle: the official client's file names, contents in netbird-lite's terms ----- */
+
+typedef struct {
+    char *b;
+    size_t cap, n;
+} sb_t;
+
+static void sbf(sb_t *s, const char *fmt, ...) __attribute__((format(printf, 2, 3)));
+static void sbf(sb_t *s, const char *fmt, ...)
+{
+    if (s->n + 1 >= s->cap) {
+        return;
+    }
+    va_list ap;
+    va_start(ap, fmt);
+    int w = vsnprintf(s->b + s->n, s->cap - s->n, fmt, ap);
+    va_end(ap);
+    if (w > 0) {
+        s->n += (size_t)w < s->cap - s->n ? (size_t)w : s->cap - s->n - 1;
+    }
+}
+
+static const char *ip_str(uint32_t ip_n, char *out) /* network byte order */
+{
+    const uint8_t *b = (const uint8_t *)&ip_n;
+    snprintf(out, 16, "%u.%u.%u.%u", b[0], b[1], b[2], b[3]);
+    return out;
+}
+
+static const char *lazy_mode(void)
+{
+#if CONFIG_NBL_LAZY_ON
+    return "always (CONFIG_NBL_LAZY_ON)";
+#elif CONFIG_NBL_LAZY_OFF
+    return "never (CONFIG_NBL_LAZY_OFF)";
+#else
+    return C.lazy_account ? "on (account setting)" : "off (account setting)";
+#endif
+}
+
+static void bundle_status(sb_t *s)
+{
+    char a[16], inst[RELAY_ADDR_CAP + 1] = "";
+    nbl_relay_get_instance(inst, sizeof(inst));
+    int64_t now = esp_timer_get_time();
+    sbf(s, "Peers detail:\n");
+    int up = 0, used = 0;
+    for (int i = 0; i < MAX_PEERS; i++) {
+        const peer_t *p = &C.peers[i];
+        if (!p->used) {
+            continue;
+        }
+        used++;
+        up += p->up;
+        const char *st = p->up ? "Connected" : p->idle ? "Idle" : "Connecting";
+        sbf(s, " %.8s (%s):\n  NetBird IP: %s\n  Public key: %s\n  Status: %s\n", p->key, ip_str(p->ip4, a),
+            a, p->key, st);
+        if (p->up) {
+            sbf(s, "  Connection type: %s\n", p->direct ? "P2P" : "Relayed");
+        }
+        sbf(s, "  Relay server: %s\n", p->remote_relay[0] ? p->remote_relay : "-");
+        sbf(s, "  ICE: %s\n", p->ice_remote ? "yes" : "no");
+        sbf(s, "  Lazy connection: %s\n", p->lazy ? "yes" : "no");
+        int32_t q = p->wg_slot >= 0 ? nbl_wg_peer_inactive_ms(p->wg_slot) : -1;
+        if (q >= 0) {
+            sbf(s, "  Last data: %ld s ago\n", (long)(q / 1000));
+        }
+        if (p->heard_us) {
+            sbf(s, "  Last offer or answer: %ld s ago\n", (long)((now - p->heard_us) / 1000000));
+        }
+        sbf(s, "  Offers sent: %d\n\n", p->offers);
+    }
+    sbf(s, "Daemon version: %s\n", NBL_VERSION);
+    sbf(s, "OS: FreeRTOS, ESP-IDF %s (%s)\n", esp_get_idf_version(), CONFIG_IDF_TARGET);
+    sbf(s, "Management: %s to %s\n", C.mgmt ? "Connected" : "Disconnected", C.mgmt_url);
+    if (C.sig_host[0]) {
+        sbf(s, "Signal: %s to https://%s:%d\n", C.sig_state == SIG_UP ? "Connected" : "Disconnected", C.sig_host,
+            C.sig_port);
+    } else {
+        sbf(s, "Signal: none received\n");
+    }
+    sbf(s, "Relays:\n  [%s] is %s\n  %d relay connection(s) open\n", inst[0] ? inst : "-",
+        C.st.relay_up ? "Available" : "Unavailable", C.st.relays);
+    sbf(s, "NetBird IP: %s\n", C.st.ip[0] ? C.st.ip : "-");
+    sbf(s, "Interface type: Userspace (lwIP)\nQuantum resistance: false\n");
+    sbf(s, "Lazy connection: %s\n", lazy_mode());
+    sbf(s, "Networks served: %d (route firewall entries %d), domain routes served %d\n", C.st.routes,
+        C.st.route_rules, C.st.domain_routes_served);
+    sbf(s, "Networks used through other peers: %d, domain routes %d (%d addresses)\n", C.st.client_routes,
+        C.st.domain_routes, C.st.domain_route_ips);
+    sbf(s, "Peers count: %d/%d Connected, %d idle, %d direct, %d waiting for a slot\n", up, used, C.st.peers_idle,
+        C.st.peers_direct, C.st.peers_waiting);
+    sbf(s, "Firewall: %d inbound entries, %lu passed, %lu dropped, %lu forwarded\n", C.st.acl_rules,
+        (unsigned long)C.st.acl_pass, (unsigned long)C.st.acl_drop, (unsigned long)C.st.fwd_pass);
+    sbf(s, "Relay packets: %lu received, %lu sent, %lu dropped, %lu reconnects\n", (unsigned long)C.st.relay_rx,
+        (unsigned long)C.st.relay_tx, (unsigned long)C.st.relay_dropped, (unsigned long)C.st.relay_reconnects);
+    sbf(s, "Last error: %s\n", C.st.last_error[0] ? C.st.last_error : "-");
+}
+
+static void bundle_netmap(sb_t *s)
+{
+    char a[16];
+    sbf(s, "Network map serial: %llu%s\n", (unsigned long long)C.serial, C.have_serial ? "" : " (none yet)");
+    sbf(s, "Peers in the map (remembered, CONFIG_NBL_MAP_PEERS): %d\n", C.n_map);
+    for (int i = 0; i < C.n_map; i++) {
+        const nbl_nm_peer_t *m = &C.map[i];
+        sbf(s, "  %.8s %-15s %s, lazy state %d%s\n", m->key, ip_str(m->ip4, a),
+            peer_by_key(m->key) ? "in the table" : "waiting", m->lazy_state, m->lazy_ok ? "" : ", version < 0.45");
+    }
+    sbf(s, "Routes of other peers (candidates): %d\n", C.n_cr);
+    for (int i = 0; i < C.n_cr; i++) {
+        const nbl_cr_route_t *r = &C.cr[i];
+        const peer_t *p = r->peer >= 0 ? &C.peers[r->peer] : NULL;
+        if (r->prefix) {
+            sbf(s, "  %s/%u", ip_str(r->net, a), r->prefix);
+        } else {
+            sbf(s, "  domain route");
+        }
+        sbf(s, " group %08lx metric %lld peer %.8s\n", (unsigned long)r->group, (long long)r->metric,
+            p && p->used ? p->key : "-");
+    }
+    sbf(s, "Routes in effect: %d network(s)\n", C.n_cr_set);
+    for (int i = 0; i < C.n_dr; i++) {
+        sbf(s, "Domain route: %s\n", C.dr_name[i]);
+    }
+    sbf(s, "DNS: %d NetBird name(s) known\n", C.st.dns_names);
+}
+
+/* 1 if a bool Kconfig option is set, 0 if it is not defined (as Linux's IS_ENABLED) */
+#define NBL_ON_PLACEHOLDER_1 0,
+#define NBL_ON_SECOND(ignored, val, ...) val
+#define NBL_ON_3(arg1_or_junk) NBL_ON_SECOND(arg1_or_junk 1, 0, 0)
+#define NBL_ON_2(val) NBL_ON_3(NBL_ON_PLACEHOLDER_##val)
+#define NBL_ON(x) NBL_ON_2(x)
+
+static void bundle_config(sb_t *s)
+{
+    sbf(s, "ManagementURL: %s\nHostname: %s\nPublicKey: %s\n", C.mgmt_url, C.hostname, C.pub_b64);
+    sbf(s, "Registered: %s\nSetup key: %s (never included)\n", C.registered ? "yes" : "no",
+        C.setup_key[0] ? "configured" : "none");
+    sbf(s, "\nBuild settings:\n");
+    sbf(s, "CONFIG_NBL_MAX_PEERS=%d\nCONFIG_NBL_MAP_PEERS=%d\n", CONFIG_NBL_MAX_PEERS, CONFIG_NBL_MAP_PEERS);
+    sbf(s, "CONFIG_NBL_MAX_RULES=%d\nCONFIG_NBL_RELAY_CONNS=%d\n", CONFIG_NBL_MAX_RULES, CONFIG_NBL_RELAY_CONNS);
+    sbf(s, "Lazy connections: %s\n", lazy_mode());
+    static const struct {
+        const char *name;
+        bool on;
+    } opts[] = {
+        {"CONFIG_NBL_DIRECT", NBL_ON(CONFIG_NBL_DIRECT)},
+        {"CONFIG_NBL_ROUTING", NBL_ON(CONFIG_NBL_ROUTING)},
+        {"CONFIG_NBL_CLIENT_ROUTES", NBL_ON(CONFIG_NBL_CLIENT_ROUTES)},
+        {"CONFIG_NBL_DOMAIN_ROUTES", NBL_ON(CONFIG_NBL_DOMAIN_ROUTES)},
+        {"CONFIG_NBL_DNS", NBL_ON(CONFIG_NBL_DNS)},
+        {"CONFIG_NBL_ACL_ENFORCE", NBL_ON(CONFIG_NBL_ACL_ENFORCE)},
+        {"CONFIG_NBL_SSO", NBL_ON(CONFIG_NBL_SSO)},
+        {"CONFIG_NBL_META_DETAILS", NBL_ON(CONFIG_NBL_META_DETAILS)},
+        {"CONFIG_NBL_OFFLINE_REBOOT", NBL_ON(CONFIG_NBL_OFFLINE_REBOOT)},
+        {"CONFIG_NBL_H2_NGHTTP2", NBL_ON(CONFIG_NBL_H2_NGHTTP2)},
+    };
+    for (size_t i = 0; i < sizeof(opts) / sizeof(opts[0]); i++) {
+        sbf(s, "%s=%s\n", opts[i].name, opts[i].on ? "y" : "n");
+    }
+    sbf(s, "CONFIG_NBL_JOB_LOG_KB=%d\n", CONFIG_NBL_JOB_LOG_KB);
+}
+
+static void bundle_system(sb_t *s)
+{
+    esp_chip_info_t ci;
+    esp_chip_info(&ci);
+    sbf(s, "Chip: %s revision %d.%d, %d core(s)\n", CONFIG_IDF_TARGET, ci.revision / 100, ci.revision % 100,
+        ci.cores);
+    sbf(s, "ESP-IDF: %s\n", esp_get_idf_version());
+    static const char *const reasons[] = {"unknown", "power-on", "external pin", "software restart",
+                                          "panic", "interrupt watchdog", "task watchdog", "other watchdog",
+                                          "deep sleep", "brownout", "SDIO"};
+    esp_reset_reason_t rr = esp_reset_reason();
+    sbf(s, "Uptime: %lld s\nReset reason: %s (%d)\n", (long long)(esp_timer_get_time() / 1000000),
+        (unsigned)rr < sizeof(reasons) / sizeof(reasons[0]) ? reasons[rr] : "other", (int)rr);
+    time_t t = time(NULL);
+    struct tm tm;
+    gmtime_r(&t, &tm);
+    sbf(s, "Time: %04d-%02d-%02d %02d:%02d:%02d UTC\n", tm.tm_year + 1900, tm.tm_mon + 1, tm.tm_mday, tm.tm_hour,
+        tm.tm_min, tm.tm_sec);
+    sbf(s, "Heap: internal %u free (lowest %u), PSRAM %u free\n",
+        (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL),
+        (unsigned)heap_caps_get_minimum_free_size(MALLOC_CAP_INTERNAL),
+        (unsigned)heap_caps_get_free_size(MALLOC_CAP_SPIRAM));
+    nbl_meta_addrs_t ad;
+    nbl_wg_netif_addrs(&ad);
+    sbf(s, "Network interfaces:\n");
+    for (int i = 0; i < ad.n; i++) {
+        char ip[20], mac[18];
+        nbl_meta_addr_fmt(ip, sizeof(ip), ad.a[i].ip, ad.a[i].plen);
+        nbl_meta_mac_fmt(mac, ad.a[i].mac);
+        sbf(s, "  %s %s\n", ip, mac);
+    }
+}
+
+static const char BUNDLE_README[] =
+    "\nFiles:\n"
+    "  status.txt       connection state, peers, relays and counters (as netbird status -d)\n"
+    "  network_map.txt  the last network map: remembered peers, routes of other peers, domain routes\n"
+    "  config.txt       management URL, name, public key and the build's settings (no secrets)\n"
+    "  system.txt       chip, ESP-IDF, uptime, memory, network interfaces\n"
+    "  client.log       the last log lines of every task (CONFIG_NBL_JOB_LOG_KB)\n"
+    "\nThis bundle comes from netbird-lite, a NetBird client for ESP32 microcontrollers. It has no\n"
+    "log files, routing tables or firewall of an operating system; the files describe the same\n"
+    "state in its own terms.\n";
+
+/* host of "rels://host:port/path" */
+static void seed_url_host(nbl_anon_t *a, const char *url)
+{
+    char host[HOST_CAP];
+    const char *p = strstr(url, "://");
+    p = p ? p + 3 : url;
+    size_t hl = strcspn(p, ":/?");
+    if (hl && hl < sizeof(host)) {
+        memcpy(host, p, hl);
+        host[hl] = 0;
+        nbl_anon_domain(a, host, NULL, 0);
+    }
+}
+
+/* Seeds the anonymizer with the domains that appear in the files: servers, relays, routes. */
+static void bundle_seed(nbl_anon_t *a)
+{
+    nbl_anon_domain(a, C.mgmt_host, NULL, 0);
+    nbl_anon_domain(a, C.sig_host, NULL, 0);
+    nbl_anon_domain(a, C.stun_host, NULL, 0);
+    char inst[RELAY_ADDR_CAP + 1] = "";
+    nbl_relay_get_instance(inst, sizeof(inst));
+    seed_url_host(a, inst);
+    for (int i = 0; i < MAX_PEERS; i++) {
+        if (C.peers[i].used && C.peers[i].remote_relay[0]) {
+            seed_url_host(a, C.peers[i].remote_relay);
+        }
+    }
+    for (int i = 0; i < C.n_dr; i++) {
+        nbl_anon_domain(a, C.dr_name[i], NULL, 0);
+    }
+    if (a->level < NBL_ANON_STRICT) {
+        return;
+    }
+    /* strict: the peer name and every key, also in the log's short form */
+    nbl_anon_name(a, C.hostname);
+    nbl_anon_key(a, C.pub_b64);
+    for (int i = 0; i < MAX_PEERS; i++) {
+        if (C.peers[i].used && strlen(C.peers[i].key) == NBL_KEY_B64) {
+            nbl_anon_key(a, C.peers[i].key);
+        }
+    }
+    for (int i = 0; i < C.n_map; i++) {
+        if (strlen(C.map[i].key) == NBL_KEY_B64) {
+            nbl_anon_key(a, C.map[i].key);
+        }
+    }
+}
+
+static uint32_t anon_rnd(void)
+{
+    return esp_random();
+}
+
+#define BUNDLE_TXT 12288
+
+/* Builds the zip; NULL with the reason in *why. */
+static uint8_t *bundle_build(const management_BundleParameters *p, size_t *zlen, const char **why)
+{
+    static const char *const names[] = {"README.txt", "status.txt", "network_map.txt", "config.txt",
+                                        "system.txt", "client.log"};
+    enum { NF = sizeof(names) / sizeof(names[0]) };
+    char *f[NF] = {0};
+    size_t fl[NF] = {0};
+    uint8_t *zip = NULL;
+    nbl_anon_t *a = NULL;
+    char *raw = NULL;
+    *why = "out of memory";
+    if (p->anonymize) {
+        a = heap_caps_malloc_prefer(sizeof(*a), 2, MALLOC_CAP_SPIRAM, MALLOC_CAP_8BIT);
+        if (!a) {
+            goto out;
+        }
+        nbl_anon_init(a, nbl_anon_parse_level(p->anonymize_level), anon_rnd);
+        bundle_seed(a);
+    }
+    size_t raw_cap = nbl_logcap_size() > BUNDLE_TXT ? nbl_logcap_size() : BUNDLE_TXT;
+    raw = heap_caps_malloc_prefer(raw_cap, 2, MALLOC_CAP_SPIRAM, MALLOC_CAP_8BIT);
+    if (!raw) {
+        goto out;
+    }
+    size_t need = NBL_ZIP_END_NEED;
+    for (int i = 0; i < NF; i++) {
+        sb_t s = {raw, BUNDLE_TXT, 0};
+        raw[0] = 0;
+        switch (i) {
+        case 0:
+            sbf(&s, "NetBird debug bundle\nAnonymization level applied to this bundle: %s\n",
+                !a ? "none (anonymization disabled)" : a->level == NBL_ANON_STRICT ? "strict" : "default");
+            sbf(&s, "%s", BUNDLE_README);
+            break;
+        case 1:
+            bundle_status(&s);
+            break;
+        case 2:
+            bundle_netmap(&s);
+            break;
+        case 3:
+            bundle_config(&s);
+            break;
+        case 4:
+            bundle_system(&s);
+            break;
+        default:
+            s.n = nbl_logcap_copy(raw, raw_cap);
+            break;
+        }
+        size_t cap = a ? NBL_ANON_GROWTH(s.n) : s.n + 1;
+        f[i] = heap_caps_malloc_prefer(cap, 2, MALLOC_CAP_SPIRAM, MALLOC_CAP_8BIT);
+        if (!f[i]) {
+            goto out;
+        }
+        if (a) {
+            fl[i] = nbl_anon_text(a, raw, s.n, f[i], cap);
+        } else {
+            memcpy(f[i], raw, s.n);
+            fl[i] = s.n;
+        }
+        need += nbl_zip_need(names[i], fl[i]);
+    }
+    free(raw);
+    raw = NULL;
+    zip = heap_caps_malloc_prefer(need, 2, MALLOC_CAP_SPIRAM, MALLOC_CAP_8BIT);
+    if (!zip) {
+        goto out;
+    }
+    time_t t = time(NULL);
+    struct tm tm;
+    gmtime_r(&t, &tm);
+    nbl_zip_t z;
+    nbl_zip_init(&z, zip, need, tm.tm_year + 1900, tm.tm_mon + 1, tm.tm_mday, tm.tm_hour, tm.tm_min, tm.tm_sec);
+    for (int i = 0; i < NF; i++) {
+        nbl_zip_add(&z, names[i], f[i], fl[i]);
+    }
+    *zlen = nbl_zip_finish(&z);
+    if (!*zlen) {
+        *why = "bundle does not fit";
+        free(zip);
+        zip = NULL;
+    }
+out:
+    for (int i = 0; i < NF; i++) {
+        free(f[i]);
+    }
+    free(raw);
+    free(a);
+    return zip;
+}
+
+static void job_run(void)
+{
+    const management_BundleParameters *p = &C.job.p;
+    /* the build's setting wins over management's, as the official client's MDM override */
+    const char *url = CONFIG_NBL_JOB_UPLOAD_URL[0] ? CONFIG_NBL_JOB_UPLOAD_URL
+                      : p->upload_url[0]           ? p->upload_url
+                                                   : BUNDLE_DEFAULT_URL;
+    const char *why = NULL;
+    if (strncmp(url, "https://", 8) != 0 || !url[8]) {
+        why = "upload URL must be an https URL";
+    }
+    size_t zl = 0;
+    uint8_t *zip = why ? NULL : bundle_build(p, &zl, &why);
+    if (zip) {
+        ESP_LOGI(TAG, "Debug bundle: %u bytes, uploading", (unsigned)zl);
+        if (nbl_upload_start(url, C.mgmt_url, zip, zl) == 0) { /* frees zip */
+            C.job.state = JOB_UPLOAD;
+            return;
+        }
+        why = "cannot start the upload";
+    }
+    ESP_LOGW(TAG, "Debug bundle failed: %s", why);
+    if (C.job.gen == C.job_gen) {
+        job_answer(C.job.id, C.job.id_len, false, why, NULL);
+    }
+    C.job.state = JOB_NONE;
+}
+#endif /* CONFIG_NBL_REMOTE_JOBS */
+
+static void job_service(int64_t now)
+{
+    if (!C.job_s && !C.job_unsupported && C.synced && now >= C.job_next_us && nbl_h2_free_streams(C.mgmt) > 1) {
+        job_open(now);
+    }
+    if (C.job_refuse_len && C.job_s) {
+        job_answer(C.job_refuse_id, C.job_refuse_len, false, C.job_refuse, NULL);
+        C.job_refuse_len = 0;
+    }
+#if CONFIG_NBL_REMOTE_JOBS
+    if (C.job.state == JOB_WAIT && now >= C.job.run_at_us) {
+        job_run();
+    }
+    nbl_upload_res_t r;
+    if (C.job.state == JOB_UPLOAD && nbl_upload_poll(&r)) {
+        if (C.job.gen == C.job_gen) {
+            job_answer(C.job.id, C.job.id_len, r.ok, r.reason, r.key);
+            ESP_LOGI(TAG, "Remote job %s", r.ok ? "done: debug bundle uploaded" : "failed");
+        } else {
+            ESP_LOGW(TAG, "Debug bundle job ended after its stream closed: result dropped");
+        }
+        C.job.state = JOB_NONE;
+    }
+#endif
+}
+
 /* ============================== Periodic tick ============================== */
 
 /* The relay connection for a peer, decided as the official client does (worker_relay.go,
@@ -2632,6 +3219,11 @@ static void session_end(void)
     sig_drop(); /* before the management connection: it may be shared */
     C.sig_state = SIG_IDLE;
     C.sync_s = NULL;
+    C.job_s = NULL;
+    C.job_gen++;
+    if (C.job.state == JOB_WAIT) {
+        C.job.state = JOB_NONE; /* management failed it when the stream ended */
+    }
     nbl_h2_free(C.mgmt);
     C.mgmt = NULL;
     /* fresh offers to every peer once the next session is up; pending answers are stale */
@@ -2652,6 +3244,11 @@ static bool session(void)
     C.meta_inflight = false; /* a SyncMeta call ends with the connection */
     C.meta_resend = false;
     C.meta_check_us = esp_timer_get_time() + META_CHECK_US;
+    C.job_s = NULL;
+    C.job_unsupported = false;
+    C.job_next_us = 0;
+    C.job_retry_us = JOB_RETRY_MIN_US;
+    C.job_refuse_len = 0;
     set_state(NBL_CONNECTING);
     C.mgmt = nbl_h2_open(C.mgmt_host, C.mgmt_port, 15000);
     if (!C.mgmt) {
@@ -2680,6 +3277,7 @@ static bool session(void)
         }
         sig_flush_answers();
         ice_service();
+        job_service(esp_timer_get_time());
         tick();
     }
     session_end();
@@ -2858,6 +3456,9 @@ esp_err_t nbl_start(const nbl_config_t *cfg)
         (cfg->setup_key && strlen(cfg->setup_key) >= sizeof(C.setup_key))) {
         return ESP_ERR_INVALID_ARG;
     }
+    #if CONFIG_NBL_REMOTE_JOBS
+    nbl_logcap_start((size_t)CONFIG_NBL_JOB_LOG_KB * 1024); /* from here on, for debug bundles */
+#endif
     strlcpy(C.mgmt_url, cfg->management_url, sizeof(C.mgmt_url));
     if (cfg->setup_key) {
         strlcpy(C.setup_key, cfg->setup_key, sizeof(C.setup_key));

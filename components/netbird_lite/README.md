@@ -51,6 +51,8 @@ On an ESP32-C6 over Wi-Fi: 46-50 ms ping and 143-146 kB/s for a 200 KB download 
   (`CONFIG_NBL_META_DETAILS`), updated with `SyncMeta` when the addresses change. Posture checks
   that management evaluates from it work (network range, NetBird version, location); process and
   certificate checks do not.
+- Remote jobs: debug bundles from the dashboard with `CONFIG_NBL_REMOTE_JOBS` (status, network map,
+  settings, last log lines; anonymized on request), refused without it.
 - Inbound filtering only. Policies with port ranges do not reach the device.
 - At most `CONFIG_NBL_MAX_PEERS` connections at a time (default 4, up to 250); further peers of
   the network map (`CONFIG_NBL_MAP_PEERS`) wait and get a slot when they offer a connection or the

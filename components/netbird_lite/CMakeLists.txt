@@ -1,6 +1,7 @@
 idf_component_register(
     SRCS
         "src/nbl_acl.c"
+        "src/nbl_bundle.c"
         "src/nbl_ctrl.c"
         "src/nbl_croute.c"
         "src/nbl_crypto.c"
@@ -78,8 +79,14 @@ if(CONFIG_NBL_CLIENT_ROUTES)
     # ESP-IDF's IPv4 route hook is a strong symbol; nbl_wg.c wraps it to route other peers' networks
     target_link_libraries(${COMPONENT_LIB} INTERFACE "-Wl,--wrap=ip4_route_src_hook")
 endif()
+if(CONFIG_NBL_SSO OR CONFIG_NBL_REMOTE_JOBS)
+    target_sources(${COMPONENT_LIB} PRIVATE "src/nbl_https_esp.c")
+endif()
 if(CONFIG_NBL_SSO)
     target_sources(${COMPONENT_LIB} PRIVATE "src/nbl_sso_esp.c")
+endif()
+if(CONFIG_NBL_REMOTE_JOBS)
+    target_sources(${COMPONENT_LIB} PRIVATE "src/nbl_jobs_esp.c")
 endif()
 # Vendored third-party code: silence known warnings and keep them from failing the build
 set_source_files_properties(
