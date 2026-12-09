@@ -60,6 +60,12 @@ To test:
 - [ ] A user pending approval or blocked; a token of another user for an existing peer.
 - [ ] Peer approval on, and the provider not reachable while the device waits.
 
+## Peer up count
+
+`peers_up` with both test peers stopped (lazy connections off): 0 after 134 to 139 s (was still
+2 after more than 6 minutes), 2 again 6 to 37 s after they were started. On the production
+account (35 peers): count stable over 12 minutes of rekeys.
+
 ## Events
 
 Tested on the test server (`/events` and the example's log): connected, signal and relay up at

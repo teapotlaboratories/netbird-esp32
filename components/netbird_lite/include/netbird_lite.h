@@ -97,7 +97,7 @@ typedef struct {
     bool signal_up, relay_up; /* relay_up: the home relay (the one announced to peers) */
     int relays;            /* connected relay servers: home plus those of peers (CONFIG_NBL_RELAY_CONNS) */
     int peers;             /* remote peers in the table (at most CONFIG_NBL_MAX_PEERS) */
-    int peers_up;          /* of those, peers with a valid WireGuard keypair */
+    int peers_up;          /* of those, peers with a WireGuard handshake in the last 3 minutes */
     int peers_direct;      /* of those, peers on a direct path (CONFIG_NBL_DIRECT), not the relay */
     int peers_idle;        /* peers with a lazy connection that is idle now (no session) */
     int peers_waiting;     /* peers of the network map without a table slot (CONFIG_NBL_MAX_PEERS);

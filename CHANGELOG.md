@@ -104,6 +104,15 @@ All notable changes to this project are documented here. The format follows
 - Relay send queue: WireGuard handshake messages go first and may use the last slots, so a
   queue full of forwarded traffic (exit node) does not hold back other peers' handshakes.
 
+### Fixed
+
+- A peer that went away counted as connected (`peers_up`) for up to 9 minutes: the previous
+  WireGuard keypair kept it "up" until the session reset. A peer is now up while its current
+  keypair is usable (a handshake within 180 s, renewed every 2 minutes in a live session), and
+  an offer to reconnect follows when it is not. The official client gives up after 3.5 minutes.
+- Example: the HTTP server task overflowed its 4 KB stack in `/status` (about 4.2 KB used);
+  now 6 KB, and `/status` shows `stack_httpd`.
+
 ## [0.3.0] - 2026-10-14
 
 ### Changed

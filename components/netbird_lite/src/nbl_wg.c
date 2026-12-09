@@ -1094,10 +1094,24 @@ static void connect_cb(void *a)
     x->err = s_netif_ready ? wireguardif_connect(&s_netif, (u8_t)x->slot) : ERR_IF;
 }
 
+/* Up: the current keypair can still send, i.e. a handshake within REJECT_AFTER_TIME (180 s). A
+ * live session renews it before that (our keepalive every 25 s, rekey after 120 s). Not
+ * wireguardif_peer_is_up(): it also counts the previous keypair, which stays until the peer's
+ * reset after 540 s, so a peer that went away counted as connected for 9 minutes. The official
+ * client gives up after 3.5 minutes without a handshake (wg_watcher.go). */
 static void up_cb(void *a)
 {
     struct slot_arg *x = a;
-    x->err = s_netif_ready ? wireguardif_peer_is_up(&s_netif, (u8_t)x->slot, NULL, NULL) : ERR_IF;
+    struct wireguard_peer *p = s_netif_ready ? peer_lookup_by_peer_index(s_netif.state, (u8_t)x->slot) : NULL;
+    if (!s_netif_ready) {
+        x->err = ERR_IF;
+    } else if (!p || !p->valid) {
+        x->err = ERR_ARG;
+    } else {
+        x->err = p->curr_keypair.valid && !wireguard_expired(p->curr_keypair.keypair_millis, REJECT_AFTER_TIME)
+                     ? ERR_OK
+                     : ERR_CONN;
+    }
 }
 
 /* Runs fn for a WireGuard slot in the TCP/IP thread. ESP_OK if wireguardif returned ERR_OK. */
