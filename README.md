@@ -31,7 +31,7 @@ the Apache-2.0 license in case it is useful to you too.
 
 | Part | Implementation | Purpose |
 |---|---|---|
-| Management | gRPC over HTTP/2 over TLS, payloads sealed with NaCl box | `GetServerKey`, `Login` with a setup key, `Sync` stream (network map, peers, firewall rules, relay tokens) |
+| Management | gRPC over HTTP/2 over TLS, payloads sealed with NaCl box | `GetServerKey`, `Login` with a setup key or an SSO token, `Sync` stream (network map, peers, firewall rules, relay tokens) |
 | Signal | gRPC, NaCl box | offer/answer with remote peers (`ConnectStream` to receive, unary `Send` to send) |
 | HTTP/2 | own minimal client (`nbl_h2p`, HPACK + Huffman, ~15 KB); nghttp2 selectable | RFC 9113 / RFC 7541 subset needed for gRPC |
 | Relay | WebSocket (RFC 6455) over TLS, NetBird relay protocol | carries the WireGuard packets; authenticated with the HMAC token from management |
@@ -41,6 +41,7 @@ the Apache-2.0 license in case it is useful to you too.
 | DNS | A records of the network map's zones, lwIP resolve hook (`CONFIG_NBL_DNS`) | `getaddrinfo("cinnabar")` on the device finds NetBird peers and dashboard records |
 | Routes | other peers' IPv4 network routes, lwIP route hook (`CONFIG_NBL_CLIENT_ROUTES`) | the device reaches a LAN behind another routing peer |
 | Domain routes | the routing peer's DNS forwarder, lwIP resolve and route hooks (`CONFIG_NBL_DOMAIN_ROUTES`) | `api.example.com` from the device goes through the routing peer of a route for `*.example.com` |
+| SSO login | OAuth 2.0 device authorization grant (RFC 8628) over HTTPS/1.1 (`CONFIG_NBL_SSO`) | a device without a setup key shows a URL and a code; a person confirms it with the identity provider |
 
 Once connected, the device has a normal lwIP interface with its NetBird address. Sockets,
 `esp_http_server`, MQTT clients and everything else work over it unchanged.
@@ -71,7 +72,8 @@ relay connection drops.
   peers](#routes-of-other-peers)) but not their exit nodes; it can *serve* IPv4 network and
   domain routes itself, see
   [Routing peer and exit node](#routing-peer-and-exit-node).
-- Setup-key login only (no SSO / device flow).
+- SSO only with the device flow (a code confirmed on another device), see
+  [SSO login](#sso-login); no browser login on the device itself.
 - Inbound filtering only; outbound traffic is not filtered.
 - At most `CONFIG_NBL_MAX_PEERS` remote peers (default 4); further peers in the network map are
   ignored and logged.
@@ -104,7 +106,8 @@ see [Tuning](#tuning).
 ## Quick start
 
 Requirements: ESP-IDF 5.x (developed with 5.4.1), a NetBird management server (tested:
-self-hosted v0.80.0), a setup key, and a policy that lets your other peers reach the device.
+self-hosted v0.80.0), a setup key (or a user who confirms an [SSO login](#sso-login)), and a
+policy that lets your other peers reach the device.
 
 ```bash
 git clone https://github.com/insight-it-gmbh/netbird-esp32.git
@@ -173,6 +176,7 @@ Kconfig (`idf.py menuconfig` -> *netbird-lite*):
 |---|---|---|
 | `NBL_H2_LITE` / `NBL_H2_NGHTTP2` | lite | HTTP/2 implementation. nghttp2 needs `idf.py add-dependency "espressif/nghttp^1.65.0"` and costs about 70 KB more flash |
 | `NBL_MAX_PEERS` | 4 | remote peers (1-64), about 1.1 KB of RAM each; above 8 only with PSRAM (ESP32-S3 example: 32) |
+| `NBL_SSO` | y | [SSO login](#sso-login) with the device flow when there is no setup key or the SSO session expired; about 7 KB of flash |
 | `NBL_DIRECT` | y | direct peer-to-peer connections (ICE over UDP); off: relay only |
 | `NBL_WG_PORT` | 51820 | UDP port for direct connections (WireGuard and STUN share it) |
 | `NBL_RELAY_CONNS` | 2 | relay server connections: home plus relays of peers (1-8); each extra one is opened only while needed, ~27 KB buffers + TLS + task (ESP32-S3 example: 4) |
@@ -321,6 +325,26 @@ the account and management say, always, or never):
 - Peers older than NetBird 0.45.0, and peers management marks as permanent, always stay
   connected. `nbl_status_t.peers_idle` counts the idle peers; `/status` shows it.
 
+## SSO login
+
+A device can also register as a user's peer, without a setup key, as `netbird login
+--use-device-auth` does (`CONFIG_NBL_SSO`, default on):
+
+- With no setup key (`setup_key = NULL`) and no registration on the server, or when its SSO login
+  has expired, the device asks management for the identity provider (`GetDeviceAuthorizationFlow`)
+  and the provider for a code. It logs `SSO login: open https://.../device?user_code=ABCD-EFGH
+  and confirm the code ABCD-EFGH` and shows both in `nbl_status_t` (`sso_url`, `sso_code`, state
+  `NBL_SSO_WAIT`; the example's `/status` too).
+- A person opens the URL on a phone or computer, logs in and confirms the code. The device polls
+  the provider, sends the token to management once and is registered as that user's peer. A new
+  code replaces an expired one until someone confirms it.
+- The device logs in with its key alone after that, also after a reboot, until the account's
+  peer session expiration (24 h by default, Settings > Authentication) runs out. Management then
+  ends the session and the device shows a new code: an unattended device needs a person again,
+  so use setup keys for those, or turn the expiration off for the peer in the dashboard.
+- The provider's certificate is checked against the certificate bundle, like management's. The
+  token is only kept in RAM until management has it.
+
 ## NetBird names
 
 With `CONFIG_NBL_DNS` (default on) the device keeps the A records of the network map's DNS
@@ -423,6 +447,8 @@ The settings, all in the example's `sdkconfig.defaults`:
   the device on Wi-Fi.
 - **Setup keys** compiled into firmware can be extracted from it. Use one-off keys bound to a
   group, or pass the key at run time. After a successful registration the key is no longer used.
+  With [SSO login](#sso-login) the firmware holds no key at all; whoever confirms the code first
+  owns the peer, so confirm only codes your own device shows.
 - TLS certificates are verified against the ESP-IDF certificate bundle (the example uses the
   *common CAs* subset; switch to the full bundle if your server's CA is missing). This needs a
   correct clock; SNTP is built in.

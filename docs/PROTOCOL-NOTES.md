@@ -24,7 +24,8 @@ clock, so the control task waits for SNTP before it connects.
   registered" (send the setup key); 5 (NotFound) with a setup key means the key is invalid,
   expired, revoked or used up. 3 (InvalidArgument) also comes back when the server cannot
   decrypt the request, for example after its key changed: retry, do not forget the
-  registration.
+  registration. Status 7 with "peer login has expired" is an SSO peer whose session ran out: a
+  setup key does not help, only a new SSO login (see SSO login below).
 - `Sync` is a server stream. The first response carries `NetbirdConfig` (signal URI,
   relay URL and relay token) and the `NetworkMap` (own overlay address, remote peers,
   firewall rules). Later responses deliver every change as a complete new map with a
@@ -431,6 +432,38 @@ reference backend (`CONFIG_NBL_H2_NGHTTP2`).
   the device sent `GO_IDLE` to both, which then showed the device as Idle; a TCP connection from
   the device to peer 1 woke both again within 100 ms; after the next close a ping from peer 1
   woke the device's side (4 of 4 answered, the first after 291 ms).
+
+## SSO login (device authorization flow)
+
+- Official client (`client/internal/auth/device_flow.go`, `auth.go`): `GetDeviceAuthorizationFlow`
+  (an `EncryptedMessage` with an empty `DeviceAuthorizationFlowRequest`) answers
+  `DeviceAuthorizationFlow{Provider=1, ProviderConfig=2}`; the config has `ClientID` (1),
+  `Audience` (4), `DeviceAuthEndpoint` (5), `TokenEndpoint` (6), `Scope` (7) and `UseIDToken`
+  (8). NotFound: the server offers no device flow. With the embedded IdP (Dex, self-hosted since
+  the combined server) management sends client `netbird-cli`, audience `netbird-cli`, scopes
+  `openid profile email groups` and the endpoints `/oauth2/device/code` and `/oauth2/token`.
+- RFC 8628: POST `client_id`, `audience`, `scope` (form-encoded) to the device endpoint; the
+  answer has `device_code`, `user_code`, `verification_uri(_complete)`, `expires_in` (Dex: 300
+  s) and `interval` (5 s). Then POST `client_id`, `grant_type=urn:ietf:params:oauth:grant-type:
+  device_code` and `device_code` to the token endpoint every interval: `authorization_pending`,
+  `slow_down` (+5 s), `access_denied`, `expired_token`, or the tokens. Dex answers errors with
+  HTTP 400 and a JSON body.
+- `Login` with `jwtToken` (3) = the access token (the ID token with `UseIDToken`) and no setup
+  key registers the peer as that user's (`user_id` set, `login_expiration_enabled` on). Later
+  logins without a token work until `peer_login_expiration` (account setting, at least 1 h)
+  after the last SSO login; then the server's expiry job closes the peer's sync stream and
+  `Login` answers status 7 "peer login has expired, please log in once more". Peers added with a
+  setup key never expire.
+- netbird-lite (`CONFIG_NBL_SSO`): device flow on "not registered" without a setup key and on
+  "login has expired"; the token is sent once and only kept in RAM. The requests to the provider
+  are HTTP/1.1 over TLS (`nbl_sso_esp.c`, certificate bundle, over the uplink); the management
+  connection is closed while the device waits. A new code replaces an expired one.
+- Tested on the ESP32-S3 (2026-12-09) against the test server (embedded IdP): the device without
+  setup key got "no peer auth method provided", showed a code 1 s later, and was registered as the
+  admin's peer (new address) 10 s after the code was confirmed; traffic passed. A reboot logged in
+  with the key alone. With the expiration at 1 h, the server closed the session about an hour
+  after the SSO login, `Login` answered "peer login has expired", the device showed a new code
+  and was back on the same peer and address 50 s after it was confirmed.
 
 ## DNS (NetworkMap.DNSConfig)
 

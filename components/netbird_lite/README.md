@@ -45,7 +45,8 @@ On an ESP32-C6 over Wi-Fi: 46-50 ms ping and 143-146 kB/s for a 200 KB download 
   are used (`CONFIG_NBL_CLIENT_ROUTES`, `CONFIG_NBL_DOMAIN_ROUTES`), and the device can serve
   network and domain routes itself (`CONFIG_NBL_ROUTING`). DNS: NetBird
   names resolve on the device (`CONFIG_NBL_DNS`, `nbl_dns_lookup()`, lwIP resolve hook), and
-  nameserver groups for their match domains (`CONFIG_NBL_DNS_NAMESERVERS`). Lazy connections as on the official client (`CONFIG_NBL_LAZY`). Setup-key login only.
+  nameserver groups for their match domains (`CONFIG_NBL_DNS_NAMESERVERS`). Lazy connections as on the official client (`CONFIG_NBL_LAZY`). Login with a setup key or
+  SSO with the device flow (`CONFIG_NBL_SSO`): the device shows a URL and a code to confirm.
 - Inbound filtering only. Policies with port ranges do not reach the device.
 - At most `CONFIG_NBL_MAX_PEERS` remote peers (default 4, up to 64).
 

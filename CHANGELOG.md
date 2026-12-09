@@ -8,6 +8,11 @@ All notable changes to this project are documented here. The format follows
 
 ### Added
 
+- SSO login with the device flow (`CONFIG_NBL_SSO`, on by default), as `netbird login
+  --use-device-auth`: a device without a setup key, or whose SSO login has expired, gets the
+  identity provider from management, shows a URL and a code (log, `nbl_status_t.sso_url` and
+  `sso_code`, state `NBL_SSO_WAIT`, the example's `/status`) and logs in with the token once a
+  person confirms the code. A new code replaces an expired one.
 - Lazy connections of our own (`CONFIG_NBL_LAZY`, as the account says by default): lazy peers
   start idle and connect on the first packet from either side; after
   `CONFIG_NBL_LAZY_INACTIVITY_MIN` (15) minutes without data the device closes the connection

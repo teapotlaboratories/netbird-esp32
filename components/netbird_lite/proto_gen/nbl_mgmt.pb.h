@@ -36,6 +36,10 @@ typedef enum _management_RuleAction {
     management_RuleAction_RA_DROP = 1
 } management_RuleAction;
 
+typedef enum _management_DeviceAuthorizationFlow_provider {
+    management_DeviceAuthorizationFlow_provider_HOSTED = 0
+} management_DeviceAuthorizationFlow_provider;
+
 /* Struct definitions */
 typedef struct _management_Empty {
     char dummy_field;
@@ -63,7 +67,25 @@ typedef struct _management_LoginRequest {
     char setupKey[64];
     bool has_meta;
     management_PeerSystemMeta meta;
+    pb_callback_t jwtToken;
 } management_LoginRequest;
+
+/* ClientSecret (2) and Domain (3) are deprecated upstream; the PKCE fields (9..12) are not used. */
+typedef struct _management_ProviderConfig {
+    char ClientID[128];
+    char Audience[160];
+    char DeviceAuthEndpoint[160];
+    char TokenEndpoint[160];
+    char Scope[128];
+    bool UseIDToken;
+} management_ProviderConfig;
+
+/* GetDeviceAuthorizationFlow: the request body is an empty DeviceAuthorizationFlowRequest. */
+typedef struct _management_DeviceAuthorizationFlow {
+    management_DeviceAuthorizationFlow_provider Provider;
+    bool has_ProviderConfig;
+    management_ProviderConfig ProviderConfig;
+} management_DeviceAuthorizationFlow;
 
 typedef struct _management_SyncRequest {
     bool has_meta;
@@ -243,8 +265,15 @@ extern "C" {
 #define _management_RuleAction_MAX management_RuleAction_RA_DROP
 #define _management_RuleAction_ARRAYSIZE ((management_RuleAction)(management_RuleAction_RA_DROP+1))
 
+#define _management_DeviceAuthorizationFlow_provider_MIN management_DeviceAuthorizationFlow_provider_HOSTED
+#define _management_DeviceAuthorizationFlow_provider_MAX management_DeviceAuthorizationFlow_provider_HOSTED
+#define _management_DeviceAuthorizationFlow_provider_ARRAYSIZE ((management_DeviceAuthorizationFlow_provider)(management_DeviceAuthorizationFlow_provider_HOSTED+1))
 
 
+
+
+
+#define management_DeviceAuthorizationFlow_Provider_ENUMTYPE management_DeviceAuthorizationFlow_provider
 
 
 
@@ -277,7 +306,9 @@ extern "C" {
 #define management_Empty_init_default            {0}
 #define management_ServerKeyResponse_init_default {"", 0}
 #define management_PeerSystemMeta_init_default   {"", "", "", "", "", "", "", "", "", ""}
-#define management_LoginRequest_init_default     {"", false, management_PeerSystemMeta_init_default}
+#define management_LoginRequest_init_default     {"", false, management_PeerSystemMeta_init_default, {{NULL}, NULL}}
+#define management_DeviceAuthorizationFlow_init_default {_management_DeviceAuthorizationFlow_provider_MIN, false, management_ProviderConfig_init_default}
+#define management_ProviderConfig_init_default   {"", "", "", "", "", 0}
 #define management_SyncRequest_init_default      {false, management_PeerSystemMeta_init_default}
 #define management_HostConfig_init_default       {{{NULL}, NULL}, 0}
 #define management_RelayConfig_init_default      {{{NULL}, NULL}, {{NULL}, NULL}, {{NULL}, NULL}}
@@ -300,7 +331,9 @@ extern "C" {
 #define management_Empty_init_zero               {0}
 #define management_ServerKeyResponse_init_zero   {"", 0}
 #define management_PeerSystemMeta_init_zero      {"", "", "", "", "", "", "", "", "", ""}
-#define management_LoginRequest_init_zero        {"", false, management_PeerSystemMeta_init_zero}
+#define management_LoginRequest_init_zero        {"", false, management_PeerSystemMeta_init_zero, {{NULL}, NULL}}
+#define management_DeviceAuthorizationFlow_init_zero {_management_DeviceAuthorizationFlow_provider_MIN, false, management_ProviderConfig_init_zero}
+#define management_ProviderConfig_init_zero      {"", "", "", "", "", 0}
 #define management_SyncRequest_init_zero         {false, management_PeerSystemMeta_init_zero}
 #define management_HostConfig_init_zero          {{{NULL}, NULL}, 0}
 #define management_RelayConfig_init_zero         {{{NULL}, NULL}, {{NULL}, NULL}, {{NULL}, NULL}}
@@ -336,6 +369,15 @@ extern "C" {
 #define management_PeerSystemMeta_OSVersion_tag  10
 #define management_LoginRequest_setupKey_tag     1
 #define management_LoginRequest_meta_tag         2
+#define management_LoginRequest_jwtToken_tag     3
+#define management_ProviderConfig_ClientID_tag   1
+#define management_ProviderConfig_Audience_tag   4
+#define management_ProviderConfig_DeviceAuthEndpoint_tag 5
+#define management_ProviderConfig_TokenEndpoint_tag 6
+#define management_ProviderConfig_Scope_tag      7
+#define management_ProviderConfig_UseIDToken_tag 8
+#define management_DeviceAuthorizationFlow_Provider_tag 1
+#define management_DeviceAuthorizationFlow_ProviderConfig_tag 2
 #define management_SyncRequest_meta_tag          1
 #define management_HostConfig_uri_tag            1
 #define management_HostConfig_protocol_tag       2
@@ -444,10 +486,28 @@ X(a, STATIC,   SINGULAR, STRING,   OSVersion,        10)
 
 #define management_LoginRequest_FIELDLIST(X, a) \
 X(a, STATIC,   SINGULAR, STRING,   setupKey,          1) \
-X(a, STATIC,   OPTIONAL, MESSAGE,  meta,              2)
-#define management_LoginRequest_CALLBACK NULL
+X(a, STATIC,   OPTIONAL, MESSAGE,  meta,              2) \
+X(a, CALLBACK, SINGULAR, STRING,   jwtToken,          3)
+#define management_LoginRequest_CALLBACK pb_default_field_callback
 #define management_LoginRequest_DEFAULT NULL
 #define management_LoginRequest_meta_MSGTYPE management_PeerSystemMeta
+
+#define management_DeviceAuthorizationFlow_FIELDLIST(X, a) \
+X(a, STATIC,   SINGULAR, UENUM,    Provider,          1) \
+X(a, STATIC,   OPTIONAL, MESSAGE,  ProviderConfig,    2)
+#define management_DeviceAuthorizationFlow_CALLBACK NULL
+#define management_DeviceAuthorizationFlow_DEFAULT NULL
+#define management_DeviceAuthorizationFlow_ProviderConfig_MSGTYPE management_ProviderConfig
+
+#define management_ProviderConfig_FIELDLIST(X, a) \
+X(a, STATIC,   SINGULAR, STRING,   ClientID,          1) \
+X(a, STATIC,   SINGULAR, STRING,   Audience,          4) \
+X(a, STATIC,   SINGULAR, STRING,   DeviceAuthEndpoint,   5) \
+X(a, STATIC,   SINGULAR, STRING,   TokenEndpoint,     6) \
+X(a, STATIC,   SINGULAR, STRING,   Scope,             7) \
+X(a, STATIC,   SINGULAR, BOOL,     UseIDToken,        8)
+#define management_ProviderConfig_CALLBACK NULL
+#define management_ProviderConfig_DEFAULT NULL
 
 #define management_SyncRequest_FIELDLIST(X, a) \
 X(a, STATIC,   OPTIONAL, MESSAGE,  meta,              1)
@@ -629,6 +689,8 @@ extern const pb_msgdesc_t management_Empty_msg;
 extern const pb_msgdesc_t management_ServerKeyResponse_msg;
 extern const pb_msgdesc_t management_PeerSystemMeta_msg;
 extern const pb_msgdesc_t management_LoginRequest_msg;
+extern const pb_msgdesc_t management_DeviceAuthorizationFlow_msg;
+extern const pb_msgdesc_t management_ProviderConfig_msg;
 extern const pb_msgdesc_t management_SyncRequest_msg;
 extern const pb_msgdesc_t management_HostConfig_msg;
 extern const pb_msgdesc_t management_RelayConfig_msg;
@@ -654,6 +716,8 @@ extern const pb_msgdesc_t management_LoginResponse_msg;
 #define management_ServerKeyResponse_fields &management_ServerKeyResponse_msg
 #define management_PeerSystemMeta_fields &management_PeerSystemMeta_msg
 #define management_LoginRequest_fields &management_LoginRequest_msg
+#define management_DeviceAuthorizationFlow_fields &management_DeviceAuthorizationFlow_msg
+#define management_ProviderConfig_fields &management_ProviderConfig_msg
 #define management_SyncRequest_fields &management_SyncRequest_msg
 #define management_HostConfig_fields &management_HostConfig_msg
 #define management_RelayConfig_fields &management_RelayConfig_msg
@@ -675,6 +739,7 @@ extern const pb_msgdesc_t management_LoginResponse_msg;
 #define management_LoginResponse_fields &management_LoginResponse_msg
 
 /* Maximum encoded size of messages (where known) */
+/* management_LoginRequest_size depends on runtime parameters */
 /* management_HostConfig_size depends on runtime parameters */
 /* management_RelayConfig_size depends on runtime parameters */
 /* management_NetbirdConfig_size depends on runtime parameters */
@@ -691,12 +756,13 @@ extern const pb_msgdesc_t management_LoginResponse_msg;
 /* management_NetworkMap_size depends on runtime parameters */
 /* management_SyncResponse_size depends on runtime parameters */
 /* management_LoginResponse_size depends on runtime parameters */
-#define MANAGEMENT_NBL_MGMT_PB_H_MAX_SIZE        management_LoginRequest_size
+#define MANAGEMENT_NBL_MGMT_PB_H_MAX_SIZE        management_DeviceAuthorizationFlow_size
+#define management_DeviceAuthorizationFlow_size  753
 #define management_Empty_size                    0
-#define management_LoginRequest_size             302
 #define management_PeerSystemMeta_size           234
 #define management_PortInfo_size                 14
 #define management_PortRange_size                12
+#define management_ProviderConfig_size           748
 #define management_ServerKeyResponse_size        60
 #define management_SyncRequest_size              237
 

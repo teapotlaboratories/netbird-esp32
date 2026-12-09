@@ -31,6 +31,26 @@ message PeerSystemMeta {
 message LoginRequest {
   string setupKey = 1;
   PeerSystemMeta meta = 2;
+  string jwtToken = 3;
+}
+
+// GetDeviceAuthorizationFlow: the request body is an empty DeviceAuthorizationFlowRequest.
+message DeviceAuthorizationFlow {
+  enum provider {
+    HOSTED = 0;
+  }
+  provider Provider = 1;
+  ProviderConfig ProviderConfig = 2;
+}
+
+// ClientSecret (2) and Domain (3) are deprecated upstream; the PKCE fields (9..12) are not used.
+message ProviderConfig {
+  string ClientID = 1;
+  string Audience = 4;
+  string DeviceAuthEndpoint = 5;
+  string TokenEndpoint = 6;
+  string Scope = 7;
+  bool UseIDToken = 8;
 }
 
 message SyncRequest {

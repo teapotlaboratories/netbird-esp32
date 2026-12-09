@@ -18,6 +18,12 @@ PB_BIND(management_PeerSystemMeta, management_PeerSystemMeta, AUTO)
 PB_BIND(management_LoginRequest, management_LoginRequest, 2)
 
 
+PB_BIND(management_DeviceAuthorizationFlow, management_DeviceAuthorizationFlow, 2)
+
+
+PB_BIND(management_ProviderConfig, management_ProviderConfig, 2)
+
+
 PB_BIND(management_SyncRequest, management_SyncRequest, AUTO)
 
 
@@ -73,6 +79,8 @@ PB_BIND(management_SyncResponse, management_SyncResponse, 2)
 
 
 PB_BIND(management_LoginResponse, management_LoginResponse, AUTO)
+
+
 
 
 

@@ -27,6 +27,9 @@
 #include "nbl_h2.h"
 #include "nbl_netmap.h"
 #include "nbl_relay.h"
+#if CONFIG_NBL_SSO
+#include "nbl_sso_esp.h"
+#endif
 #include "nbl_wg.h"
 #include "nbl_wire.h"
 #include "nbl_mgmt.pb.h"
@@ -123,6 +126,10 @@ _Static_assert(NBL_NM_MAX_DROUTES <= NBL_WG_DGROUPS, "every domain route needs a
 #define GRPC_PERMISSION_DENIED 7
 #define GRPC_NOT_FOUND 5
 
+#define SSO_BUF 8192        /* token endpoint answer: access, ID and refresh token */
+#define SSO_TOKEN_CAP 4096
+#define SSO_LOGIN_EXPIRED "login has expired" /* management: "peer login has expired, ..." */
+
 typedef struct {
     bool used;
     char key[NBL_KEY_B64 + 1];
@@ -178,6 +185,11 @@ static struct {
     char pub_b64[NBL_KEY_B64 + 1];
     bool registered;
     uint8_t srv_shared[32];
+#if CONFIG_NBL_SSO
+    bool sso_needed;     /* login needs SSO: C.sso holds the provider, ctrl_task runs the flow */
+    char *sso_jwt;       /* token for the next Login (heap), sent once */
+    nbl_sso_cfg_t sso;
+#endif
 
     nbl_h2_t *mgmt;
     nbl_stream_t *sync_s;
@@ -373,6 +385,13 @@ static int parse_url(const char *url, char *host, size_t hcap, int *port)
 
 /* ============================== Management ============================== */
 
+static bool cb_enc_str(pb_ostream_t *s, const pb_field_t *f, void *const *arg)
+{
+    const char *str = *arg;
+    return pb_encode_tag_for_field(s, f) && pb_encode_string(s, (const pb_byte_t *)str, strlen(str));
+}
+
+
 static void fill_meta(management_PeerSystemMeta *m)
 {
     memset(m, 0, sizeof(*m));
@@ -475,10 +494,75 @@ static void login_fatal(const char *fmt, const char *a)
     set_state(NBL_FATAL);
 }
 
-/* Login answers of NetBird v0.80.0 (management/internals/shared/grpc/server.go Login, mapError;
- * management/server/peer.go LoginPeer/AddPeer):
- *   PERMISSION_DENIED (7)    peer key unknown and no setup key sent ("no peer auth method
- *                            provided"); SSO peers also: login expired, user blocked/pending
+#if CONFIG_NBL_SSO
+/* GetDeviceAuthorizationFlow: the identity provider to log in with (management names it, as for
+ * `netbird login --use-device-auth`). Returns 0 with C.sso filled, or -1 (state NBL_FATAL if the
+ * server offers no SSO). */
+static int mgmt_device_flow(void)
+{
+    size_t el;
+    static const uint8_t none = 0;
+    uint8_t *env = mgmt_envelope(&none, 0, &el); /* empty DeviceAuthorizationFlowRequest */
+    if (!env) {
+        return -1;
+    }
+    uint8_t *resp = NULL;
+    size_t rl = 0;
+    int st = -1;
+    char gm[96] = "";
+    int rc = nbl_h2_unary(C.mgmt, PATH_MGMT "GetDeviceAuthorizationFlow", env, el, &resp, &rl, &st, gm,
+                          sizeof(gm), 15000);
+    free(env);
+    if (rc != 0) {
+        free(resp);
+        if (rc == -3 && (st == GRPC_NOT_FOUND || st == GRPC_PERMISSION_DENIED)) {
+            login_fatal("Login needs SSO, management offers none: %.50s", gm);
+        } else {
+            set_err("GetDeviceAuthorizationFlow failed (%s)", gm[0] ? gm : "timeout/transport");
+        }
+        return -1;
+    }
+    size_t pl;
+    const uint8_t *plain = mgmt_open(resp, rl, &pl);
+    management_DeviceAuthorizationFlow f = management_DeviceAuthorizationFlow_init_zero;
+    bool ok = false;
+    if (plain) {
+        pb_istream_t is = pb_istream_from_buffer(plain, pl);
+        ok = pb_decode(&is, management_DeviceAuthorizationFlow_fields, &f);
+    }
+    free(resp);
+    const management_ProviderConfig *pc = &f.ProviderConfig;
+    if (!ok || !f.has_ProviderConfig || !pc->ClientID[0] || !pc->DeviceAuthEndpoint[0] ||
+        !pc->TokenEndpoint[0]) {
+        set_err("%s", "SSO: unusable provider configuration from management");
+        return -1;
+    }
+    memset(&C.sso, 0, sizeof(C.sso));
+    strlcpy(C.sso.client_id, pc->ClientID, sizeof(C.sso.client_id));
+    strlcpy(C.sso.audience, pc->Audience, sizeof(C.sso.audience));
+    strlcpy(C.sso.device_ep, pc->DeviceAuthEndpoint, sizeof(C.sso.device_ep));
+    strlcpy(C.sso.token_ep, pc->TokenEndpoint, sizeof(C.sso.token_ep));
+    /* older management versions send no scope; the official client then asks for "openid" */
+    strlcpy(C.sso.scope, pc->Scope[0] ? pc->Scope : "openid", sizeof(C.sso.scope));
+    C.sso.use_id_token = pc->UseIDToken;
+    C.sso_needed = true;
+    return 0;
+}
+
+static void sso_jwt_drop(void)
+{
+    free(C.sso_jwt);
+    C.sso_jwt = NULL;
+}
+#endif
+
+/* Login answers of NetBird v0.80.0 .. v0.85.0 (management/internals/shared/grpc/server.go Login,
+ * mapError; management/server/peer.go LoginPeer/AddPeer; shared/management/status/error.go):
+ *   PERMISSION_DENIED (7)    peer key unknown and no setup key or token sent ("peer is not
+ *                            registered", "no peer auth method provided"); SSO peers also: "peer
+ *                            login has expired", "user is blocked", "user is pending approval",
+ *                            token of another user ("peer is already registered by a different
+ *                            User or a Setup Key")
  *   NOT_FOUND (5)            setup key unknown, revoked, expired or used up ("setup key is invalid")
  *   FAILED_PRECONDITION (9)  registration race ("peer has been already registered", key used up
  *                            meanwhile): a retry gets the final answer
@@ -486,25 +570,48 @@ static void login_fatal(const char *fmt, const char *a)
  *                            between GetServerKey and Login) or our key is malformed
  *   INTERNAL (13), UNKNOWN (2, e.g. the same key logged in elsewhere), transport errors: transient
  * Only PERMISSION_DENIED after a login without setup key means "not registered": then the flag is
- * cleared and, like the official client, the setup key is sent right away. Returns 0, or -1 (state
- * NBL_FATAL for rejections that a retry cannot fix soon). */
+ * cleared and, like the official client, the setup key is sent right away. Without a setup key, and
+ * for an expired SSO login (a setup key cannot renew it), CONFIG_NBL_SSO starts the device login.
+ * Returns 0, -1 (state NBL_FATAL for rejections that a retry cannot fix soon) or, with
+ * CONFIG_NBL_SSO, -2: SSO needed, C.sso holds the provider. */
 static int mgmt_login(void)
 {
     bool with_key = !C.registered && C.setup_key[0];
+#if CONFIG_NBL_SSO
+    bool with_jwt = C.sso_jwt != NULL;
+    if (with_jwt) {
+        with_key = false; /* the token alone, as `netbird up` after an SSO login */
+    }
+#else
+    const bool with_jwt = false;
+#endif
     for (int attempt = 0; attempt < 2; attempt++) {
         management_LoginRequest req = management_LoginRequest_init_zero;
         if (with_key) {
             strlcpy(req.setupKey, C.setup_key, sizeof(req.setupKey));
         }
+        size_t cap = 512;
+#if CONFIG_NBL_SSO
+        if (with_jwt) {
+            req.jwtToken.funcs.encode = cb_enc_str;
+            req.jwtToken.arg = C.sso_jwt;
+            cap += strlen(C.sso_jwt) + 8;
+        }
+#endif
         req.has_meta = true;
         fill_meta(&req.meta);
-        uint8_t buf[512];
-        pb_ostream_t os = pb_ostream_from_buffer(buf, sizeof(buf));
+        uint8_t *buf = malloc(cap);
+        if (!buf) {
+            return -1;
+        }
+        pb_ostream_t os = pb_ostream_from_buffer(buf, cap);
         if (!pb_encode(&os, management_LoginRequest_fields, &req)) {
+            free(buf);
             return -1;
         }
         size_t el;
         uint8_t *env = mgmt_envelope(buf, os.bytes_written, &el);
+        free(buf);
         if (!env) {
             return -1;
         }
@@ -522,17 +629,40 @@ static int mgmt_login(void)
                 set_err("%s", "cannot decrypt login response");
                 return -1;
             }
+#if CONFIG_NBL_SSO
+            if (with_jwt) {
+                sso_jwt_drop();
+                ESP_LOGI(TAG, "SSO login accepted");
+            }
+#endif
             if (!C.registered) {
                 reg_flag_set(true);
-                ESP_LOGI(TAG, "Peer registered, the setup key is no longer sent");
+                ESP_LOGI(TAG, "Peer registered%s", with_jwt ? "" : ", the setup key is no longer sent");
             }
             return 0;
         }
         free(resp);
         if (rc != -3) {
             set_err("Login failed (%s)", gm[0] ? gm : "timeout/transport");
+            return -1; /* a token is kept for the retry */
+        }
+#if CONFIG_NBL_SSO
+        if (with_jwt) {
+            sso_jwt_drop(); /* management has seen it: a rejected token stays rejected */
+            if (st == GRPC_PERMISSION_DENIED || st == GRPC_NOT_FOUND) {
+                login_fatal("SSO login rejected: %.70s", gm);
+                return -1;
+            }
+            snprintf(C.st.last_error, sizeof(C.st.last_error), "SSO login failed (grpc %d): %.55s", st, gm);
+            ESP_LOGW(TAG, "%s", C.st.last_error);
+            st_publish();
             return -1;
         }
+        if (st == GRPC_PERMISSION_DENIED && strstr(gm, SSO_LOGIN_EXPIRED)) {
+            ESP_LOGW(TAG, "Management: %s", gm);
+            return mgmt_device_flow() == 0 ? -2 : -1;
+        }
+#endif
         if (st == GRPC_PERMISSION_DENIED && !with_key) {
             if (C.registered) {
                 ESP_LOGW(TAG, "Management does not know this peer (%s)", gm);
@@ -542,8 +672,13 @@ static int mgmt_login(void)
                 with_key = true;
                 continue;
             }
+#if CONFIG_NBL_SSO
+            ESP_LOGI(TAG, "Peer not registered and no setup key: SSO login");
+            return mgmt_device_flow() == 0 ? -2 : -1;
+#else
             login_fatal("Peer not registered and no setup key: %.60s", gm);
             return -1;
+#endif
         }
         if (st == GRPC_NOT_FOUND && with_key) {
             login_fatal("Setup key rejected: %.70s", gm);
@@ -563,11 +698,6 @@ static int mgmt_login(void)
 
 /* ============================== Signal ============================== */
 
-static bool cb_enc_str(pb_ostream_t *s, const pb_field_t *f, void *const *arg)
-{
-    const char *str = *arg;
-    return pb_encode_tag_for_field(s, f) && pb_encode_string(s, (const pb_byte_t *)str, strlen(str));
-}
 
 static void sig_send_on_close(void *ctx, int st, const char *gm, uint32_t err)
 {
@@ -2258,6 +2388,111 @@ static bool session(void)
     return C.synced;
 }
 
+#if CONFIG_NBL_SSO
+static bool sso_sleep(int s)
+{
+    for (int t = 0; t < s * 10 && !C.stop; t++) {
+        vTaskDelay(pdMS_TO_TICKS(100));
+    }
+    return !C.stop;
+}
+
+static void sso_show(const char *uri, const char *code)
+{
+    strlcpy(C.st.sso_url, uri, sizeof(C.st.sso_url));
+    strlcpy(C.st.sso_code, code, sizeof(C.st.sso_code));
+    st_publish();
+}
+
+/* The device authorization grant (RFC 8628) with the provider management named. Shows the code
+ * until a person approves it (a new one whenever it expires) and leaves the token in C.sso_jwt for
+ * the next Login. Returns true with a token, false on stop or an error (last_error set). */
+static void sso_err(const char *fmt, int hs, const char *a)
+{
+    snprintf(C.st.last_error, sizeof(C.st.last_error), fmt, hs, a ? a : "");
+    ESP_LOGW(TAG, "%s", C.st.last_error);
+    st_publish();
+}
+
+static bool sso_run(void)
+{
+    C.sso_needed = false;
+    char *buf = malloc(SSO_BUF), *tok = malloc(SSO_TOKEN_CAP), *form = malloc(512);
+    nbl_sso_code_t *code = malloc(sizeof(*code));
+    bool got = false;
+    if (!buf || !tok || !form || !code) {
+        set_err("%s", "SSO: out of memory");
+        goto out;
+    }
+    set_state(NBL_SSO_WAIT);
+    while (!C.stop && !got) {
+        int fl = nbl_sso_form_add(form, 512, 0, "client_id", C.sso.client_id);
+        fl = nbl_sso_form_add(form, 512, fl, "audience", C.sso.audience);
+        fl = nbl_sso_form_add(form, 512, fl, "scope", C.sso.scope);
+        char *body;
+        size_t bl;
+        int hs = fl < 0 ? -1 : nbl_sso_post(C.sso.device_ep, form, buf, SSO_BUF, &body, &bl);
+        if (hs != 200 || nbl_sso_parse_code(body, bl, code) < 0) {
+            sso_err("SSO: no device code from the identity provider (HTTP %d)%s", hs, NULL);
+            goto out;
+        }
+        ESP_LOGW(TAG, "SSO login: open %s and confirm the code %s (valid %d min)", code->uri, code->user_code,
+                 code->expires_s / 60);
+        sso_show(code->uri, code->user_code);
+        int64_t end = esp_timer_get_time() + (int64_t)code->expires_s * 1000000;
+        int interval = code->interval_s;
+        fl = nbl_sso_form_add(form, 512, 0, "client_id", C.sso.client_id);
+        fl = nbl_sso_form_add(form, 512, fl, "grant_type", "urn:ietf:params:oauth:grant-type:device_code");
+        fl = nbl_sso_form_add(form, 512, fl, "device_code", code->device_code);
+        if (fl < 0) {
+            set_err("%s", "SSO: device code too long");
+            goto out;
+        }
+        while (sso_sleep(interval) && esp_timer_get_time() < end) {
+            hs = nbl_sso_post(C.sso.token_ep, form, buf, SSO_BUF, &body, &bl);
+            if (hs < 0 || hs >= 500) {
+                continue; /* the provider is not reachable now: the code stays valid */
+            }
+            char err[40];
+            nbl_sso_poll_t r = nbl_sso_parse_token(body, bl, C.sso.use_id_token, tok, SSO_TOKEN_CAP, err,
+                                                   sizeof(err));
+            if (r == NBL_SSO_PENDING) {
+                continue;
+            }
+            if (r == NBL_SSO_SLOW_DOWN) {
+                interval += 5;
+                continue;
+            }
+            if (r == NBL_SSO_TOKEN) {
+                C.sso_jwt = strdup(tok);
+                got = C.sso_jwt != NULL;
+                ESP_LOGI(TAG, "SSO login confirmed, logging in");
+                break;
+            }
+            if (r == NBL_SSO_DENIED) {
+                set_err("%s", "SSO login refused at the identity provider: new code");
+                break;
+            }
+            if (r == NBL_SSO_EXPIRED) {
+                break;
+            }
+            sso_err("SSO: token request failed (HTTP %d, %.40s)", hs, err[0] ? err : "?");
+            goto out;
+        }
+    }
+out:
+    sso_show("", "");
+    if (tok) {
+        memset(tok, 0, SSO_TOKEN_CAP);
+    }
+    free(buf);
+    free(tok);
+    free(form);
+    free(code);
+    return got;
+}
+#endif
+
 static void ctrl_task(void *arg)
 {
     (void)arg;
@@ -2273,6 +2508,14 @@ static void ctrl_task(void *arg)
         if (C.stop) {
             break;
         }
+#if CONFIG_NBL_SSO
+        if (C.sso_needed && sso_run()) {
+            continue; /* log in with the token right away */
+        }
+        if (C.stop) {
+            break;
+        }
+#endif
         uint32_t wait_ms;
         if (C.st.state == NBL_FATAL) {
             wait_ms = FATAL_RETRY_S * 1000; /* in case the administrator fixes it */
@@ -2406,7 +2649,8 @@ void nbl_get_status(nbl_status_t *out)
     }
     xSemaphoreTake(s_st_mu, portMAX_DELAY);
     *out = s_st_pub;
-    xSemaphoreGive(s_st_mu);    out->domain_route_fwd_ips = nbl_wg_fwd_count(); /* a word, read as is */
+    xSemaphoreGive(s_st_mu);
+    out->domain_route_fwd_ips = nbl_wg_fwd_count(); /* a word, read as is */
 }
 
 void nbl_forget(void)

@@ -54,14 +54,14 @@ static esp_err_t status_get(httpd_req_t *req)
 {
     nbl_status_t st;
     nbl_get_status(&st);
-    char buf[1000];
+    char buf[1300];
     snprintf(buf, sizeof(buf),
-             "{\"state\":%d,\"ip\":\"%s\",\"pubkey\":\"%s\",\"signal\":%d,\"relay\":%d,\"relays\":%d,\"peers\":%d,\"peers_up\":%d,\"peers_direct\":%d,\"peers_idle\":%d,"
+             "{\"state\":%d,\"sso_url\":\"%s\",\"sso_code\":\"%s\",\"ip\":\"%s\",\"pubkey\":\"%s\",\"signal\":%d,\"relay\":%d,\"relays\":%d,\"peers\":%d,\"peers_up\":%d,\"peers_direct\":%d,\"peers_idle\":%d,"
              "\"rules\":%d,\"relay_rx\":%u,\"relay_tx\":%u,\"relay_dropped\":%u,\"relay_reconnects\":%u,"
              "\"acl_pass\":%u,\"acl_drop\":%u,\"routes\":%d,\"route_rules\":%d,\"fwd_pass\":%u,\"client_routes\":%d,\"domain_routes\":%d,\"domain_route_ips\":%d,\"domain_routes_served\":%d,\"fwd_ips\":%d,\"dns_names\":%d,"
              "\"heap\":%u,\"heap_min\":%u,\"heap_largest\":%u,"
              "\"stack_ctrl\":%u,\"stack_relay\":%u,\"stack_tcpip\":%u,\"stack_main\":%u,\"stack_fwd\":%u}\n",
-             st.state, st.ip, st.pubkey, st.signal_up, st.relay_up, st.relays, st.peers, st.peers_up, st.peers_direct, st.peers_idle, st.acl_rules,
+             st.state, st.sso_url, st.sso_code, st.ip, st.pubkey, st.signal_up, st.relay_up, st.relays, st.peers, st.peers_up, st.peers_direct, st.peers_idle, st.acl_rules,
              (unsigned)st.relay_rx, (unsigned)st.relay_tx, (unsigned)st.relay_dropped, (unsigned)st.relay_reconnects,
              (unsigned)st.acl_pass, (unsigned)st.acl_drop, st.routes, st.route_rules, (unsigned)st.fwd_pass, st.client_routes, st.domain_routes, st.domain_route_ips, st.domain_routes_served, st.domain_route_fwd_ips, st.dns_names,
              (unsigned)esp_get_free_heap_size(),

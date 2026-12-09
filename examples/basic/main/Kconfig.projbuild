@@ -9,7 +9,9 @@ menu "NetBird example"
         string "Setup key (first registration only)"
         default ""
         help
-            Needed until the device is registered; may be empty afterwards.
+            Needed until the device is registered; may be empty afterwards. Empty on an
+            unregistered device: SSO login (CONFIG_NBL_SSO), the URL and code to confirm
+            are in the log and in /status.
     config EXAMPLE_NB_HOSTNAME
         string "Peer name"
         default ""

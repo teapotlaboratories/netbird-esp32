@@ -17,6 +17,19 @@ menu "netbird-lite"
     endchoice
 
 
+    config NBL_SSO
+        bool "SSO login (device authorization)"
+        default y
+        help
+            A device without a setup key, or whose SSO login has expired, logs in with the
+            OAuth 2.0 device authorization grant, as `netbird login --use-device-auth` does:
+            it shows a URL and a code in the log and in nbl_status_t (sso_url, sso_code,
+            state NBL_SSO_WAIT), a person opens the URL on another device, logs in with the
+            identity provider management names and confirms the code. The peer then belongs
+            to that user, and its login expires as the account's peer login expiration says:
+            after that it shows a new code. The provider's certificate is checked against the
+            certificate bundle. Without this option such a login ends in NBL_FATAL.
+
     config NBL_MAX_PEERS
         int "Maximum number of remote peers"
         default 4

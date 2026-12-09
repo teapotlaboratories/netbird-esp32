@@ -152,6 +152,8 @@ echo "== unit tests =="
 "$OUT/test_stun"
 "$CC" "${CFLAGS[@]}" -Werror "${SAN[@]}" test_ice.c "${STUN_SRCS[@]}" -o "$OUT/test_ice"
 "$OUT/test_ice"
+"$CC" "${CFLAGS[@]}" -Werror "${SAN[@]}" test_sso.c "$SRC/nbl_sso.c" -o "$OUT/test_sso"
+"$OUT/test_sso"
 
 if ! command -v "$CLANG" >/dev/null 2>&1; then
   echo "error: '$CLANG' not found. The fuzz targets and the regression replay need clang" \
@@ -160,7 +162,7 @@ if ! command -v "$CLANG" >/dev/null 2>&1; then
 fi
 
 echo "== building fuzz targets =="
-"$CLANG" "${CFLAGS[@]}" "${FUZZ_SAN[@]}" fuzz/fuzz_all.c "${PARSER_SRCS[@]}" "$SRC/nbl_dns.c" -o "$OUT/fuzz_all"
+"$CLANG" "${CFLAGS[@]}" "${FUZZ_SAN[@]}" fuzz/fuzz_all.c "${PARSER_SRCS[@]}" "$SRC/nbl_dns.c" "$SRC/nbl_sso.c" -o "$OUT/fuzz_all"
 "$CLANG" "${CFLAGS[@]}" "${FUZZ_SAN[@]}" fuzz/fuzz_h2p.c "${H2P_SRCS[@]}" -o "$OUT/fuzz_h2p"
 "$CLANG" "${CFLAGS[@]}" "${FUZZ_SAN[@]}" fuzz/fuzz_relay.c "${RELAY_SRCS[@]}" -o "$OUT/fuzz_relay"
 "$CLANG" "${CFLAGS[@]}" "${FUZZ_SAN[@]}" fuzz/fuzz_acl.c "$SRC/nbl_acl.c" -o "$OUT/fuzz_acl"

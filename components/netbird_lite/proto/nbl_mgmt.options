@@ -18,6 +18,15 @@ management.PeerSystemMeta.kernelVersion   max_size:24
 management.PeerSystemMeta.OSVersion       max_size:24
 
 management.LoginRequest.setupKey       max_size:64
+management.LoginRequest.jwtToken       type:FT_CALLBACK
+
+# Device authorization flow (SSO): a value longer than its limit fails the SSO login with a clear
+# error, nothing else depends on it. The sizes match nbl_sso_cfg_t.
+management.ProviderConfig.ClientID           max_size:128
+management.ProviderConfig.Audience           max_size:160
+management.ProviderConfig.DeviceAuthEndpoint max_size:160
+management.ProviderConfig.TokenEndpoint      max_size:160
+management.ProviderConfig.Scope              max_size:128
 
 management.HostConfig.uri              type:FT_CALLBACK
 management.NetbirdConfig.stuns         type:FT_CALLBACK

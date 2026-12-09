@@ -1,5 +1,6 @@
 // libFuzzer target for the pure parsers: nbl_ws_next, nbl_relay_parse, nbl_grpc_rx_feed, nbl_acl_match,
-// and the routing peer's DNS forwarder (nbl_dns_parse_query, nbl_dns_reply).
+// the routing peer's DNS forwarder (nbl_dns_parse_query, nbl_dns_reply) and the SSO device login's
+// HTTP/1.1 response, JSON and URL handling (nbl_sso.c).
 #include <stdint.h>
 #include <stddef.h>
 #include <string.h>
@@ -9,6 +10,7 @@
 #include "nbl_grpc.h"
 #include "nbl_acl.h"
 #include "nbl_dns.h"
+#include "nbl_sso.h"
 
 static uint8_t wbuf[16384];
 static uint8_t wmsg[16384]; /* WS reassembly buffer - MUST be separate from the input buffer */
@@ -74,6 +76,27 @@ int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size)
             if (l >= 0 && (size_t)l != qe + 16u * (unsigned)n) abort();
             (void)nbl_dns_fwd_match(name[0] ? name : "x", name);
         }
+    }
+    /* SSO: the input as an HTTP response (dechunked in place: copy), its body as both RFC 8628
+       answers, and as a URL */
+    {
+        static char hb[8193];
+        memcpy(hb, data, size);
+        char *body;
+        size_t bl;
+        if (nbl_http_response(hb, size, &body, &bl) >= 0 && body + bl > hb + size) {
+            abort();
+        }
+        nbl_sso_code_t c;
+        nbl_sso_parse_code((const char *)data, size, &c);
+        char tok[64], err[16];
+        nbl_sso_parse_token((const char *)data, size, data[0] & 1, tok, sizeof(tok), err, sizeof(err));
+        memcpy(hb, data, size);
+        hb[size] = 0;
+        char host[32], path[48], form[64];
+        int port;
+        nbl_sso_url(hb, host, sizeof(host), &port, path, sizeof(path));
+        nbl_sso_form_add(form, sizeof(form), data[0] % 70, "k", hb);
     }
     return 0;
 }

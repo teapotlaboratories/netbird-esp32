@@ -21,7 +21,11 @@
 // connect on traffic from either side and are closed (GO_IDLE) after
 // CONFIG_NBL_LAZY_INACTIVITY_MIN without data from them.
 //
-// Not included: TURN, SSH, Rosenpass, IPv6, SSO login (setup keys only).
+// SSO login (CONFIG_NBL_SSO): without a setup key, or when its SSO login has expired, the device
+// logs in with the device authorization grant: it shows a URL and a code (log, sso_url/sso_code)
+// for a person to confirm with the identity provider.
+//
+// Not included: TURN, SSH, Rosenpass, IPv6, SSO login in a browser on the device (PKCE).
 //
 // Unattended devices: CONFIG_NBL_OFFLINE_REBOOT (off by default) restarts the chip after a long
 // time without a network map and home relay.
@@ -63,8 +67,8 @@ typedef struct {
     const char *management_url;
     /** Setup key for the registration. It is only sent until the management server has accepted
      *  the device key once (flag in NVS), and again if the server reports the peer as not
-     *  registered. NULL is allowed for a device that is already registered: the login then uses
-     *  the stored key alone and fails (NBL_FATAL) only if the server rejects it. */
+     *  registered. NULL: a registered device logs in with the stored key alone; an unregistered
+     *  one logs in with SSO (CONFIG_NBL_SSO, state NBL_SSO_WAIT) or fails (NBL_FATAL). */
     const char *setup_key;
     /** Peer name shown in the dashboard. NULL or "" = "esp32-xxxxxx" (last 3 bytes of the MAC). */
     const char *hostname;
@@ -81,6 +85,8 @@ typedef enum {
                          up; peer not registered and no setup key): retried every 5 minutes, in case
                          the administrator fixes it. Or nbl_start() failed because the stored device
                          key could not be read: no retry, the key is never replaced silently. */
+    NBL_SSO_WAIT,     /* CONFIG_NBL_SSO: waiting for a person to confirm sso_code at sso_url; a new
+                         code when it expires */
 } nbl_state_t;
 
 typedef struct {
@@ -106,6 +112,8 @@ typedef struct {
     int domain_route_ips;  /* addresses from their DNS answers sent through their routing peers */
     uint32_t fwd_pass;     /* of acl_pass: packets forwarded to a routed network */
     int dns_names;         /* NetBird names known (CONFIG_NBL_DNS), see nbl_dns_lookup() */
+    char sso_url[192];     /* NBL_SSO_WAIT: page to open (with the code, if the provider allows) */
+    char sso_code[24];     /* NBL_SSO_WAIT: code to confirm there; both "" otherwise */
 } nbl_status_t;
 
 /** Starts the client tasks and returns immediately. Requires nvs_flash_init() and esp_netif with a

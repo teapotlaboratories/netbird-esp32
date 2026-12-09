@@ -47,6 +47,19 @@ To test:
 - [ ] The production account (lazy connections off there: nothing must change).
 - [ ] Close to the 64-peer limit on hardware (memory, connection setup time).
 
+## SSO login (`CONFIG_NBL_SSO`)
+
+Tested on the test server (embedded IdP): an unregistered device without a setup key showed a
+code, registered as the admin's peer once it was confirmed and passed traffic; a reboot logged
+in without a new code; after the peer session expiration (1 h) the device showed a new code and
+came back on the same peer and address once it was confirmed. Production firmware unchanged.
+
+To test:
+- [ ] Another identity provider (Zitadel, Auth0, Keycloak, NetBird cloud), with `UseIDToken`.
+- [ ] A refused code (`access_denied`), a code left to expire (a new one follows), slow_down.
+- [ ] A user pending approval or blocked; a token of another user for an existing peer.
+- [ ] Peer approval on, and the provider not reachable while the device waits.
+
 ## Direct connections (ICE, `CONFIG_NBL_DIRECT`)
 
 Tested: direct path through three NATs to the phone on mobile data (up 1.6 s after the answer);
