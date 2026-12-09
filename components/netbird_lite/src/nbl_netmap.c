@@ -725,6 +725,93 @@ static bool cb_dns_zone(pb_istream_t *s, const pb_field_t *f, void **arg)
     return true;
 }
 
+typedef struct {
+    nbl_netmap_t *nm;
+    nbl_dns_ns_t g;
+    bool bad;
+} ns_ctx_t;
+
+/* NameServer: IPv4 over UDP (NSType 1) only, as the official client's upstream resolver. */
+static bool cb_ns_server(pb_istream_t *s, const pb_field_t *f, void **arg)
+{
+    (void)f;
+    ns_ctx_t *c = *arg;
+    char ip[48];
+    nbl_pb_str_t ip_arg = {ip, sizeof(ip), false, false};
+    ip[0] = 0;
+    management_NameServer n = management_NameServer_init_zero;
+    n.IP.funcs.decode = nbl_pb_decode_str;
+    n.IP.arg = &ip_arg;
+    if (!pb_decode(s, management_NameServer_fields, &n)) {
+        return skip_rest(s);
+    }
+    uint32_t a;
+    int pfx;
+    if (ip_arg.bad || !nbl_nm_parse_ip4(ip, &a, &pfx) || pfx != -1 || (n.NSType != 1 && n.NSType != 0) ||
+        n.Port < 0 || n.Port > 65535 || a == 0) {
+        return true; /* IPv6, TCP/TLS or malformed: not usable here */
+    }
+    if (c->g.n_ip == NBL_DNS_NS_SERVERS) {
+        c->nm->ns_truncated++;
+        return true;
+    }
+    c->g.ip[c->g.n_ip] = a;
+    c->g.port[c->g.n_ip++] = n.Port ? (uint16_t)n.Port : 53;
+    return true;
+}
+
+static bool cb_ns_domain(pb_istream_t *s, const pb_field_t *f, void **arg)
+{
+    ns_ctx_t *c = *arg;
+    char d[NBL_DNS_NAME_CAP + 1], norm[NBL_DNS_NAME_CAP];
+    nbl_pb_str_t a = {d, sizeof(d), false, false};
+    void *ap = &a;
+    if (!nbl_pb_decode_str(s, f, &ap)) {
+        return false;
+    }
+    if (a.bad || nbl_dns_norm(d, strlen(d), norm, sizeof(norm), NULL) < 0) {
+        c->bad = true; /* the official client rejects the whole DNS update for an empty domain */
+        return true;
+    }
+    if (c->g.n_domain == NBL_DNS_NS_DOMAINS) {
+        c->nm->ns_truncated++;
+        return true;
+    }
+    memcpy(c->g.domain[c->g.n_domain++], norm, sizeof(norm));
+    return true;
+}
+
+static bool cb_ns_group(pb_istream_t *s, const pb_field_t *f, void **arg)
+{
+    (void)f;
+    nbl_netmap_t *nm = *arg;
+    ns_ctx_t c;
+    memset(&c, 0, sizeof(c));
+    c.nm = nm;
+    management_NameServerGroup g = management_NameServerGroup_init_zero;
+    g.NameServers.funcs.decode = cb_ns_server;
+    g.NameServers.arg = &c;
+    g.Domains.funcs.decode = cb_ns_domain;
+    g.Domains.arg = &c;
+    nm->ns_total++;
+    if (!pb_decode(s, management_NameServerGroup_fields, &g)) {
+        nm->ns_unusable++;
+        return skip_rest(s);
+    }
+    c.g.primary = g.Primary;
+    c.g.search = g.SearchDomainsEnabled;
+    if (c.bad || !c.g.n_ip || (!c.g.primary && !c.g.n_domain)) {
+        nm->ns_unusable++;
+        return true;
+    }
+    if (nm->n_ns == NBL_DNS_NS_GROUPS) {
+        nm->ns_truncated++;
+        return true;
+    }
+    nm->ns[nm->n_ns++] = c.g;
+    return true;
+}
+
 int nbl_netmap_decode(const uint8_t *buf, size_t len, nbl_netmap_t *nm)
 {
     nbl_nm_peer_t *peers = nm->peers;
@@ -774,6 +861,8 @@ int nbl_netmap_decode(const uint8_t *buf, size_t len, nbl_netmap_t *nm)
     r.NetworkMap.routesFirewallRules.arg = nm;
     r.NetworkMap.DNSConfig.CustomZones.funcs.decode = cb_dns_zone;
     r.NetworkMap.DNSConfig.CustomZones.arg = nm;
+    r.NetworkMap.DNSConfig.NameServerGroups.funcs.decode = cb_ns_group;
+    r.NetworkMap.DNSConfig.NameServerGroups.arg = nm;
 
     pb_istream_t is = pb_istream_from_buffer(buf, len);
     if (!pb_decode(&is, management_SyncResponse_fields, &r)) {
@@ -806,6 +895,7 @@ int nbl_netmap_decode(const uint8_t *buf, size_t len, nbl_netmap_t *nm)
         nm->dns_len = 0;
         nm->dns_records = 0;
         nm->n_dns_search = 0;
+        nm->n_ns = 0;
     }
     if (nm->deny_lost) {
         nm->n_rules = 0;

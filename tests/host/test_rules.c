@@ -797,6 +797,121 @@ static void test_dns(void)
     CHECK(decode(&msg, 8) == 0 && g_nm.dns_enabled && g_nm.dns_zones == 2 && g_nm.dns_records == 0);
 }
 
+/* NameServerGroup: NameServers=1 {IP=1 NSType=2 Port=3} Primary=2 Domains=3 SearchDomainsEnabled=4 */
+static void w_ns(buf_t *g, const char *ip, int type, int port)
+{
+    buf_t n = {.n = 0};
+    w_str(&n, 1, ip);
+    w_int(&n, 2, (uint64_t)type);
+    w_int(&n, 3, (uint64_t)port);
+    w_msg(g, 1, &n);
+}
+
+static void test_dns_ns(void)
+{
+    static buf_t map, msg, dnsc, g;
+    w_map_head(&map, 10, "100.64.0.1/16");
+    dnsc.n = 0;
+    w_int(&dnsc, 1, 1);
+    g.n = 0; /* primary: two servers, one IPv6 */
+    w_ns(&g, "1.1.1.1", 1, 53);
+    w_ns(&g, "2606:4700::1111", 1, 53);
+    w_ns(&g, "8.8.8.8", 1, 0);
+    w_int(&g, 2, 1);
+    w_msg(&dnsc, 2, &g);
+    g.n = 0; /* match domains, search on */
+    w_ns(&g, "100.64.0.9", 1, 5353);
+    w_str(&g, 3, "Corp.Example.");
+    w_str(&g, 3, "lab.corp.example");
+    w_int(&g, 4, 1);
+    w_msg(&dnsc, 2, &g);
+    g.n = 0; /* the longer domain of another group wins */
+    w_ns(&g, "100.64.0.10", 1, 53);
+    w_str(&g, 3, "dev.lab.corp.example");
+    w_msg(&dnsc, 2, &g);
+    g.n = 0; /* unusable: TCP only */
+    w_ns(&g, "9.9.9.9", 2, 53);
+    w_str(&g, 3, "tcp.example");
+    w_msg(&dnsc, 2, &g);
+    g.n = 0; /* unusable: neither primary nor domains */
+    w_ns(&g, "9.9.9.9", 1, 53);
+    w_msg(&dnsc, 2, &g);
+    g.n = 0; /* unusable: an empty domain */
+    w_ns(&g, "9.9.9.9", 1, 53);
+    w_str(&g, 3, "");
+    w_msg(&dnsc, 2, &g);
+    w_msg(&map, 6, &dnsc);
+    w_sync(&msg, &map);
+    g_nm.dns = NULL;
+    CHECK(decode(&msg, 8) == 0);
+    CHECK(g_nm.ns_total == 6 && g_nm.n_ns == 3 && g_nm.ns_unusable == 3 && g_nm.ns_truncated == 0);
+    CHECK(g_nm.ns[0].primary && g_nm.ns[0].n_ip == 2 && g_nm.ns[0].ip[1] == ip("8.8.8.8") && g_nm.ns[0].port[1] == 53);
+    CHECK(!g_nm.ns[1].primary && g_nm.ns[1].search && g_nm.ns[1].port[0] == 5353 && g_nm.ns[1].n_domain == 2);
+    CHECK(!strcmp(g_nm.ns[1].domain[0], "corp.example"));
+    CHECK(nbl_dns_ns_pick(g_nm.ns, g_nm.n_ns, "corp.example", false) == 1);
+    CHECK(nbl_dns_ns_pick(g_nm.ns, g_nm.n_ns, "a.b.corp.example", false) == 1);
+    CHECK(nbl_dns_ns_pick(g_nm.ns, g_nm.n_ns, "x.lab.corp.example", false) == 1);
+    CHECK(nbl_dns_ns_pick(g_nm.ns, g_nm.n_ns, "x.dev.lab.corp.example", false) == 2);
+    CHECK(nbl_dns_ns_pick(g_nm.ns, g_nm.n_ns, "notcorp.example", false) == -1);
+    CHECK(nbl_dns_ns_pick(g_nm.ns, g_nm.n_ns, "example.com", false) == -1);
+    CHECK(nbl_dns_ns_pick(g_nm.ns, g_nm.n_ns, "example.com", true) == 0);
+
+    /* DNS management disabled: no groups either */
+    w_map_head(&map, 11, "100.64.0.1/16");
+    buf_t d2 = {.n = 0};
+    w_msg(&d2, 2, &g);
+    w_msg(&map, 6, &d2);
+    w_sync(&msg, &map);
+    CHECK(decode(&msg, 8) == 0 && g_nm.n_ns == 0);
+
+    /* queries and answers */
+    uint8_t q[160], a[600];
+    int ql = nbl_dns_query(q, sizeof(q), 0xbeef, "Www.corp.example");
+    CHECK(ql == 12 + 18 + 4 && q[0] == 0xbe && q[1] == 0xef && q[2] == 1 && q[5] == 1 && q[12] == 3 && q[16] == 4);
+    CHECK(nbl_dns_query(q, sizeof(q), 1, "a..b") < 0 && nbl_dns_query(q, 20, 1, "corp.example") < 0);
+    ql = nbl_dns_query(q, sizeof(q), 0xbeef, "www.corp.example");
+    /* response: header, question (other case), CNAME (compressed), A */
+    size_t n = 0;
+    memcpy(a, q, (size_t)ql);
+    a[2] = 0x81;
+    a[3] = 0x80;
+    a[7] = 2;
+    a[13] = 'W';
+    n = (size_t)ql;
+    const uint8_t cname[] = {0xc0, 12, 0, 5, 0, 1, 0, 0, 0, 60, 0, 4, 1, 'h', 0xc0, 16};
+    memcpy(a + n, cname, sizeof(cname));
+    n += sizeof(cname);
+    const uint8_t arec[] = {0xc0, 28, 0, 1, 0, 1, 0, 0, 0, 60, 0, 4, 10, 1, 2, 3};
+    memcpy(a + n, arec, sizeof(arec));
+    n += sizeof(arec);
+    uint32_t got = 0;
+    CHECK(nbl_dns_answer(a, n, q, (size_t)ql, &got) == NBL_DNS_ANS_A && got == ip("10.1.2.3"));
+    for (size_t cut = 0; cut < n; cut++) {
+        CHECK(nbl_dns_answer(a, cut, q, (size_t)ql, &got) != NBL_DNS_ANS_A); /* truncated: never an address */
+    }
+    a[1] ^= 1; /* other ID */
+    CHECK(nbl_dns_answer(a, n, q, (size_t)ql, &got) == NBL_DNS_ANS_FAIL);
+    a[1] ^= 1;
+    a[14] = 'x'; /* other question */
+    CHECK(nbl_dns_answer(a, n, q, (size_t)ql, &got) == NBL_DNS_ANS_FAIL);
+    a[14] = 'w';
+    a[3] = 0x83; /* NXDOMAIN */
+    CHECK(nbl_dns_answer(a, n, q, (size_t)ql, &got) == NBL_DNS_ANS_NONE);
+    a[3] = 0x82; /* SERVFAIL */
+    CHECK(nbl_dns_answer(a, n, q, (size_t)ql, &got) == NBL_DNS_ANS_FAIL);
+    a[3] = 0x80;
+    a[7] = 1; /* only the CNAME: no address */
+    CHECK(nbl_dns_answer(a, n, q, (size_t)ql, &got) == NBL_DNS_ANS_NONE);
+    a[7] = 2;
+    a[2] = 0x83; /* truncated (TC) */
+    CHECK(nbl_dns_answer(a, n, q, (size_t)ql, &got) == NBL_DNS_ANS_FAIL);
+    a[2] = 0x01; /* a query, not a response */
+    CHECK(nbl_dns_answer(a, n, q, (size_t)ql, &got) == NBL_DNS_ANS_FAIL);
+    a[2] = 0x81;
+    a[ql] = 0x80; /* a reserved label type */
+    CHECK(nbl_dns_answer(a, n, q, (size_t)ql, &got) == NBL_DNS_ANS_FAIL);
+}
+
 int main(void)
 {
     test_parsers();
@@ -809,6 +924,7 @@ int main(void)
     test_config();
     test_routes();
     test_dns();
+    test_dns_ns();
     printf("test_rules: %d checks, %d failures\n", checks, fails);
     return fails ? 1 : 0;
 }

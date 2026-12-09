@@ -141,9 +141,23 @@ message CustomZone {
   bool NonAuthoritative = 4;
 }
 
-// NameServerGroups (2) and ForwarderPort (4) are not used: nanopb skips them.
+message NameServer {
+  string IP = 1;
+  int64 NSType = 2;
+  int64 Port = 3;
+}
+
+message NameServerGroup {
+  repeated NameServer NameServers = 1;
+  bool Primary = 2;
+  repeated string Domains = 3;
+  bool SearchDomainsEnabled = 4;
+}
+
+// ForwarderPort (4) is not used: nanopb skips it.
 message DNSConfig {
   bool ServiceEnable = 1;
+  repeated NameServerGroup NameServerGroups = 2;
   repeated CustomZone CustomZones = 3;
 }
 

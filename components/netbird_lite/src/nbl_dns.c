@@ -88,3 +88,139 @@ bool nbl_dns_find(const uint8_t *rec, size_t len, const char (*search)[NBL_DNS_N
     }
     return false;
 }
+
+static bool in_domain(const char *name, size_t nl, const char *d, size_t dl)
+{
+    return dl && nl >= dl && !memcmp(name + nl - dl, d, dl) && (nl == dl || name[nl - dl - 1] == '.');
+}
+
+int nbl_dns_ns_pick(const nbl_dns_ns_t *g, int n, const char *name, bool use_primary)
+{
+    size_t nl = strlen(name), best_len = 0;
+    int best = -1, primary = -1;
+    for (int i = 0; i < n; i++) {
+        if (!g[i].n_ip) {
+            continue;
+        }
+        if (g[i].primary && primary < 0) {
+            primary = i;
+        }
+        for (int d = 0; d < g[i].n_domain; d++) {
+            size_t dl = len_max(g[i].domain[d], NBL_DNS_NAME_CAP);
+            if (dl < NBL_DNS_NAME_CAP && dl > best_len && in_domain(name, nl, g[i].domain[d], dl)) {
+                best = i;
+                best_len = dl;
+            }
+        }
+    }
+    return best >= 0 ? best : use_primary ? primary : -1;
+}
+
+int nbl_dns_query(uint8_t *buf, size_t cap, uint16_t id, const char *name)
+{
+    size_t nl = strlen(name);
+    if (nl == 0 || nl > 253 || cap < 12 + nl + 2 + 4) {
+        return -1;
+    }
+    memset(buf, 0, 12);
+    buf[0] = (uint8_t)(id >> 8);
+    buf[1] = (uint8_t)id;
+    buf[2] = 0x01; /* RD */
+    buf[5] = 1;    /* QDCOUNT */
+    size_t o = 12;
+    const char *p = name;
+    while (*p) {
+        const char *dot = strchr(p, '.');
+        size_t l = dot ? (size_t)(dot - p) : strlen(p);
+        if (l == 0 || l > 63) {
+            return -1;
+        }
+        buf[o++] = (uint8_t)l;
+        memcpy(buf + o, p, l);
+        o += l;
+        p += l + (dot ? 1 : 0);
+        if (dot && !*p) {
+            return -1;
+        }
+    }
+    buf[o++] = 0;
+    buf[o++] = 0;
+    buf[o++] = 1; /* QTYPE A */
+    buf[o++] = 0;
+    buf[o++] = 1; /* QCLASS IN */
+    return (int)o;
+}
+
+/* Skips a (possibly compressed) name at *o. */
+static bool skip_name(const uint8_t *b, size_t len, size_t *o)
+{
+    for (int labels = 0; labels < 128; labels++) {
+        if (*o >= len) {
+            return false;
+        }
+        uint8_t l = b[*o];
+        if ((l & 0xc0) == 0xc0) {
+            *o += 2;
+            return *o <= len;
+        }
+        if (l & 0xc0) {
+            return false;
+        }
+        *o += 1 + (size_t)l;
+        if (l == 0) {
+            return *o <= len;
+        }
+    }
+    return false;
+}
+
+static char lc(uint8_t c)
+{
+    return (char)(c >= 'A' && c <= 'Z' ? c - 'A' + 'a' : c);
+}
+
+nbl_dns_ans_t nbl_dns_answer(const uint8_t *b, size_t len, const uint8_t *q, size_t qlen, uint32_t *ip4)
+{
+    if (len < 12 || qlen < 12 || b[0] != q[0] || b[1] != q[1] || !(b[2] & 0x80) || (b[2] & 0x78)) {
+        return NBL_DNS_ANS_FAIL; /* other ID, not a response, or not a standard query */
+    }
+    if (b[2] & 0x02) {
+        return NBL_DNS_ANS_FAIL; /* truncated: no TCP fallback */
+    }
+    unsigned rcode = b[3] & 0x0f;
+    if (rcode == 3) {
+        return NBL_DNS_ANS_NONE;
+    }
+    if (rcode != 0 || b[4] != 0 || b[5] != 1) {
+        return NBL_DNS_ANS_FAIL;
+    }
+    /* the question must be ours (case may differ: RFC 4343, 0x20 randomisation) */
+    size_t qs = qlen - 12;
+    if (len < 12 + qs) {
+        return NBL_DNS_ANS_FAIL;
+    }
+    for (size_t i = 0; i < qs; i++) {
+        if (lc(b[12 + i]) != lc(q[12 + i])) {
+            return NBL_DNS_ANS_FAIL;
+        }
+    }
+    size_t o = 12 + qs;
+    unsigned an = (unsigned)b[6] << 8 | b[7];
+    for (unsigned i = 0; i < an; i++) {
+        if (!skip_name(b, len, &o) || o + 10 > len) {
+            return NBL_DNS_ANS_FAIL;
+        }
+        unsigned type = (unsigned)b[o] << 8 | b[o + 1], cls = (unsigned)b[o + 2] << 8 | b[o + 3];
+        size_t rdl = (size_t)b[o + 8] << 8 | b[o + 9];
+        o += 10;
+        if (o + rdl > len) {
+            return NBL_DNS_ANS_FAIL;
+        }
+        if (type == 1 && cls == 1 && rdl == 4) {
+            memcpy(ip4, b + o, 4);
+            return NBL_DNS_ANS_A;
+        }
+        o += rdl; /* CNAME and others: the A record follows */
+    }
+    return NBL_DNS_ANS_NONE;
+}

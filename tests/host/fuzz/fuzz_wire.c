@@ -145,5 +145,14 @@ int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size)
             REQUIRE(!ra.bad || !relay[0]);
         }
     }
+
+    /* DNS response to a query for www.corp.example whose ID is the input's first two bytes */
+    if (size >= 2) {
+        uint8_t q[64];
+        int ql = nbl_dns_query(q, sizeof(q), (uint16_t)(data[0] << 8 | data[1]), "www.corp.example");
+        REQUIRE(ql > 0);
+        uint32_t ip4;
+        nbl_dns_answer(data, size, q, (size_t)ql, &ip4);
+    }
     return 0;
 }

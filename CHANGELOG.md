@@ -12,7 +12,11 @@ All notable changes to this project are documented here. The format follows
   (peer names and dashboard zones) for `nbl_dns_lookup()` and, with
   `CONFIG_LWIP_HOOK_NETCONN_EXT_RESOLVE_CUSTOM` (set in the example), `getaddrinfo()`. Short names
   resolve in the zones' search domains; other names go to the normal DNS. `nbl_status_t.dns_names`;
-  example page `/resolve?name=`. Nameserver groups are not used.
+  example page `/resolve?name=`.
+- Nameserver groups (`CONFIG_NBL_DNS_NAMESERVERS`, on by default): names in a group's match
+  domains are asked from the group's servers over UDP; with search domains enabled, single
+  labels are tried in them. A primary group is used for all other names only with
+  `CONFIG_NBL_DNS_PRIMARY` (off by default).
 - Direct peer-to-peer connections (`CONFIG_NBL_DIRECT`, on by default): ICE compatible with the
   official client, with host and STUN server-reflexive candidates on one UDP port
   (`CONFIG_NBL_WG_PORT`, 51820) shared with WireGuard. Falls back to the relay when the direct

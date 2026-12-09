@@ -5,7 +5,8 @@
 // nanopb, so it is unit-tested and fuzzed on the host (tests/host/test_rules.c, fuzz_wire.c).
 //
 // DNS: the A records of DNSConfig.CustomZones (the peer zone and zones created in the dashboard)
-// are packed into a caller-supplied buffer for nbl_dns.h. Nameserver groups are not used.
+// are packed into a caller-supplied buffer for nbl_dns.h; nameserver groups with IPv4 UDP servers
+// are kept in ns[].
 //
 // Robustness: every string, byte string and repeated field the server controls is read through a
 // callback. A value that is longer than expected only affects its own entry and never makes nanopb
@@ -133,6 +134,11 @@ typedef struct {
     int dns_other;          /* records of other types (AAAA, CNAME): skipped */
     int dns_bad;            /* unreadable name or address: skipped */
     int dns_truncated;      /* A records that did not fit into dns[] */
+    nbl_dns_ns_t ns[NBL_DNS_NS_GROUPS]; /* nameserver groups with at least one usable server */
+    int n_ns;
+    int ns_total;           /* groups in the map */
+    int ns_unusable;        /* no IPv4 UDP server, or neither primary nor domains */
+    int ns_truncated;       /* groups, servers or domains over the NBL_DNS_NS_* limits */
 
     const char *error;      /* nanopb error message if nbl_netmap_decode() failed */
 } nbl_netmap_t;

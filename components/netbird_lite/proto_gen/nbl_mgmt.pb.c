@@ -57,6 +57,12 @@ PB_BIND(management_SimpleRecord, management_SimpleRecord, AUTO)
 PB_BIND(management_CustomZone, management_CustomZone, AUTO)
 
 
+PB_BIND(management_NameServer, management_NameServer, AUTO)
+
+
+PB_BIND(management_NameServerGroup, management_NameServerGroup, AUTO)
+
+
 PB_BIND(management_DNSConfig, management_DNSConfig, AUTO)
 
 

@@ -322,6 +322,20 @@ reference backend (`CONFIG_NBL_H2_NGHTTP2`).
 - Tested on the ESP32-S3 (2026-12-08): 47 names from 4 zones; `getaddrinfo()` on the device
   returned the same addresses as the official client on cinnabar, for short and full names, any
   case and with a final dot; unknown names and public names went on to the normal DNS.
+- `NameServerGroup`: `NameServers` (`IP` as text, `NSType` 1 UDP, `Port`), `Primary`, `Domains`
+  (match domains, no final dot), `SearchDomainsEnabled`. Disabled groups are not sent; a group
+  is sent to a peer only if the peer is in one of its distribution groups. The official client
+  ranks local zones first, then match domains (longest wins), then the primary group.
+- netbird-lite asks a match-domain group's servers in order (2 s each, UDP from a random port,
+  answer checked for ID, source address and question). An answer without an A record
+  (NXDOMAIN, or NOERROR with no data) is final, as on the official client; no answer at all
+  goes on to the normal DNS. IPv6 and TCP servers are dropped; groups left without servers,
+  with a bad domain, or with neither domains nor primary are skipped and counted.
+- Tested on the ESP32-S3 (2026-12-09) against the self-hosted test server (v0.85.0): a group
+  with 1.1.1.1 for `example.org`, search domains on. `example.org` and `www.example.org` went
+  to 1.1.1.1 (seen on the AP); `nosuch.example.org` (NOERROR, no data) failed without asking
+  the normal DNS; the single label `www` became `www.example.org`; `example.com` went to the
+  DHCP server. With the group disabled in the API, the next lookup went to the DHCP server.
 - On boards with the USB-Serial-JTAG console (ESP32-S3, C3, C6), opening the serial port resets
   the chip, even with DTR and RTS held low. An uptime that restarts during a test can be the
   serial monitor, not a crash.
@@ -367,6 +381,6 @@ reference backend (`CONFIG_NBL_H2_NGHTTP2`).
    1-minute period and a 2-minute Wi-Fi outage).
 4. Many remote peers: a dynamic peer table, WireGuard peers activated only on demand.
 5. Optional: outbound filtering, IPv6 overlay.
-6. DNS: nameserver groups (match domains forwarded to the group's servers, a primary group as
-   the device's resolver), CNAME records, answering DNS queries from peers (needed for domain
-   routes on a routing peer, roadmap item 5).
+6. DNS: CNAME records, a primary nameserver group by default (now opt-in with
+   `CONFIG_NBL_DNS_PRIMARY`, untested on hardware), answering DNS queries from peers (needed for
+   domain routes on a routing peer, roadmap item 5).

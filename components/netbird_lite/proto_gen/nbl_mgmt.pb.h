@@ -153,9 +153,23 @@ typedef struct _management_CustomZone {
     bool NonAuthoritative;
 } management_CustomZone;
 
-/* NameServerGroups (2) and ForwarderPort (4) are not used: nanopb skips them. */
+typedef struct _management_NameServer {
+    pb_callback_t IP;
+    int64_t NSType;
+    int64_t Port;
+} management_NameServer;
+
+typedef struct _management_NameServerGroup {
+    pb_callback_t NameServers;
+    bool Primary;
+    pb_callback_t Domains;
+    bool SearchDomainsEnabled;
+} management_NameServerGroup;
+
+/* ForwarderPort (4) is not used: nanopb skips it. */
 typedef struct _management_DNSConfig {
     bool ServiceEnable;
+    pb_callback_t NameServerGroups;
     pb_callback_t CustomZones;
 } management_DNSConfig;
 
@@ -233,6 +247,8 @@ extern "C" {
 
 
 
+
+
 /* Initializer values for message structs */
 #define management_Empty_init_default            {0}
 #define management_ServerKeyResponse_init_default {"", 0}
@@ -251,7 +267,9 @@ extern "C" {
 #define management_RouteFirewallRule_init_default {{{NULL}, NULL}, _management_RuleAction_MIN, {{NULL}, NULL}, _management_RuleProtocol_MIN, false, management_PortInfo_init_default, 0, 0}
 #define management_SimpleRecord_init_default     {{{NULL}, NULL}, 0, {{NULL}, NULL}, 0, {{NULL}, NULL}}
 #define management_CustomZone_init_default       {{{NULL}, NULL}, {{NULL}, NULL}, 0, 0}
-#define management_DNSConfig_init_default        {0, {{NULL}, NULL}}
+#define management_NameServer_init_default       {{{NULL}, NULL}, 0, 0}
+#define management_NameServerGroup_init_default  {{{NULL}, NULL}, 0, {{NULL}, NULL}, 0}
+#define management_DNSConfig_init_default        {0, {{NULL}, NULL}, {{NULL}, NULL}}
 #define management_NetworkMap_init_default       {0, false, management_PeerConfig_init_default, {{NULL}, NULL}, 0, {{NULL}, NULL}, false, management_DNSConfig_init_default, {{NULL}, NULL}, 0, {{NULL}, NULL}, 0}
 #define management_SyncResponse_init_default     {false, management_NetbirdConfig_init_default, false, management_NetworkMap_init_default}
 #define management_LoginResponse_init_default    {false, management_NetbirdConfig_init_default, false, management_PeerConfig_init_default}
@@ -272,7 +290,9 @@ extern "C" {
 #define management_RouteFirewallRule_init_zero   {{{NULL}, NULL}, _management_RuleAction_MIN, {{NULL}, NULL}, _management_RuleProtocol_MIN, false, management_PortInfo_init_zero, 0, 0}
 #define management_SimpleRecord_init_zero        {{{NULL}, NULL}, 0, {{NULL}, NULL}, 0, {{NULL}, NULL}}
 #define management_CustomZone_init_zero          {{{NULL}, NULL}, {{NULL}, NULL}, 0, 0}
-#define management_DNSConfig_init_zero           {0, {{NULL}, NULL}}
+#define management_NameServer_init_zero          {{{NULL}, NULL}, 0, 0}
+#define management_NameServerGroup_init_zero     {{{NULL}, NULL}, 0, {{NULL}, NULL}, 0}
+#define management_DNSConfig_init_zero           {0, {{NULL}, NULL}, {{NULL}, NULL}}
 #define management_NetworkMap_init_zero          {0, false, management_PeerConfig_init_zero, {{NULL}, NULL}, 0, {{NULL}, NULL}, false, management_DNSConfig_init_zero, {{NULL}, NULL}, 0, {{NULL}, NULL}, 0}
 #define management_SyncResponse_init_zero        {false, management_NetbirdConfig_init_zero, false, management_NetworkMap_init_zero}
 #define management_LoginResponse_init_zero       {false, management_NetbirdConfig_init_zero, false, management_PeerConfig_init_zero}
@@ -337,7 +357,15 @@ extern "C" {
 #define management_CustomZone_Records_tag        2
 #define management_CustomZone_SearchDomainDisabled_tag 3
 #define management_CustomZone_NonAuthoritative_tag 4
+#define management_NameServer_IP_tag             1
+#define management_NameServer_NSType_tag         2
+#define management_NameServer_Port_tag           3
+#define management_NameServerGroup_NameServers_tag 1
+#define management_NameServerGroup_Primary_tag   2
+#define management_NameServerGroup_Domains_tag   3
+#define management_NameServerGroup_SearchDomainsEnabled_tag 4
 #define management_DNSConfig_ServiceEnable_tag   1
+#define management_DNSConfig_NameServerGroups_tag 2
 #define management_DNSConfig_CustomZones_tag     3
 #define management_NetworkMap_Serial_tag         1
 #define management_NetworkMap_peerConfig_tag     2
@@ -492,11 +520,29 @@ X(a, STATIC,   SINGULAR, BOOL,     NonAuthoritative,   4)
 #define management_CustomZone_DEFAULT NULL
 #define management_CustomZone_Records_MSGTYPE management_SimpleRecord
 
+#define management_NameServer_FIELDLIST(X, a) \
+X(a, CALLBACK, SINGULAR, STRING,   IP,                1) \
+X(a, STATIC,   SINGULAR, INT64,    NSType,            2) \
+X(a, STATIC,   SINGULAR, INT64,    Port,              3)
+#define management_NameServer_CALLBACK pb_default_field_callback
+#define management_NameServer_DEFAULT NULL
+
+#define management_NameServerGroup_FIELDLIST(X, a) \
+X(a, CALLBACK, REPEATED, MESSAGE,  NameServers,       1) \
+X(a, STATIC,   SINGULAR, BOOL,     Primary,           2) \
+X(a, CALLBACK, REPEATED, STRING,   Domains,           3) \
+X(a, STATIC,   SINGULAR, BOOL,     SearchDomainsEnabled,   4)
+#define management_NameServerGroup_CALLBACK pb_default_field_callback
+#define management_NameServerGroup_DEFAULT NULL
+#define management_NameServerGroup_NameServers_MSGTYPE management_NameServer
+
 #define management_DNSConfig_FIELDLIST(X, a) \
 X(a, STATIC,   SINGULAR, BOOL,     ServiceEnable,     1) \
+X(a, CALLBACK, REPEATED, MESSAGE,  NameServerGroups,   2) \
 X(a, CALLBACK, REPEATED, MESSAGE,  CustomZones,       3)
 #define management_DNSConfig_CALLBACK pb_default_field_callback
 #define management_DNSConfig_DEFAULT NULL
+#define management_DNSConfig_NameServerGroups_MSGTYPE management_NameServerGroup
 #define management_DNSConfig_CustomZones_MSGTYPE management_CustomZone
 
 #define management_NetworkMap_FIELDLIST(X, a) \
@@ -552,6 +598,8 @@ extern const pb_msgdesc_t management_Route_msg;
 extern const pb_msgdesc_t management_RouteFirewallRule_msg;
 extern const pb_msgdesc_t management_SimpleRecord_msg;
 extern const pb_msgdesc_t management_CustomZone_msg;
+extern const pb_msgdesc_t management_NameServer_msg;
+extern const pb_msgdesc_t management_NameServerGroup_msg;
 extern const pb_msgdesc_t management_DNSConfig_msg;
 extern const pb_msgdesc_t management_NetworkMap_msg;
 extern const pb_msgdesc_t management_SyncResponse_msg;
@@ -575,6 +623,8 @@ extern const pb_msgdesc_t management_LoginResponse_msg;
 #define management_RouteFirewallRule_fields &management_RouteFirewallRule_msg
 #define management_SimpleRecord_fields &management_SimpleRecord_msg
 #define management_CustomZone_fields &management_CustomZone_msg
+#define management_NameServer_fields &management_NameServer_msg
+#define management_NameServerGroup_fields &management_NameServerGroup_msg
 #define management_DNSConfig_fields &management_DNSConfig_msg
 #define management_NetworkMap_fields &management_NetworkMap_msg
 #define management_SyncResponse_fields &management_SyncResponse_msg
@@ -591,6 +641,8 @@ extern const pb_msgdesc_t management_LoginResponse_msg;
 /* management_RouteFirewallRule_size depends on runtime parameters */
 /* management_SimpleRecord_size depends on runtime parameters */
 /* management_CustomZone_size depends on runtime parameters */
+/* management_NameServer_size depends on runtime parameters */
+/* management_NameServerGroup_size depends on runtime parameters */
 /* management_DNSConfig_size depends on runtime parameters */
 /* management_NetworkMap_size depends on runtime parameters */
 /* management_SyncResponse_size depends on runtime parameters */

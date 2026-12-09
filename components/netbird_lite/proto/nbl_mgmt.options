@@ -52,3 +52,7 @@ management.CustomZone.Records             type:FT_CALLBACK
 management.SimpleRecord.Name              type:FT_CALLBACK
 management.SimpleRecord.Class             type:FT_CALLBACK
 management.SimpleRecord.RData             type:FT_CALLBACK
+management.DNSConfig.NameServerGroups     type:FT_CALLBACK
+management.NameServerGroup.NameServers    type:FT_CALLBACK
+management.NameServerGroup.Domains        type:FT_CALLBACK
+management.NameServer.IP                  type:FT_CALLBACK

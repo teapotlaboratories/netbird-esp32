@@ -61,8 +61,8 @@ relay connection drops.
   two peers on different relays the one with the lower public key connects to the other's
   (`CONFIG_NBL_RELAY_CONNS`, default 2: home plus one).
 - IPv4 only. No SSH, Rosenpass, posture checks. DNS only for the device itself: NetBird names
-  resolve on the device (see [NetBird names](#netbird-names)), but nameserver groups are not
-  used and the device answers no DNS queries from other peers. Lazy connections only in the passive role:
+  resolve on the device and match-domain nameserver groups are used (see
+  [NetBird names](#netbird-names)), but the device answers no DNS queries from other peers. Lazy connections only in the passive role:
   a peer that goes idle (`GO_IDLE`) is reconnected when either side has traffic. The device does not use
   routes or exit nodes of other peers; it can *serve* IPv4 routes itself, see
   [Routing peer and exit node](#routing-peer-and-exit-node).
@@ -239,8 +239,18 @@ zones created in the dashboard. `nbl_dns_lookup()` looks names up in them. With
 - the names follow the network map, and none are kept while DNS management is disabled for the
   device's group in the dashboard.
 
-Not supported: AAAA and CNAME records (skipped), nameserver groups (the device keeps the DNS
-servers it got from DHCP), answering DNS queries from other peers. Space: `CONFIG_NBL_DNS_TABLE_SIZE`
+Nameserver groups (`CONFIG_NBL_DNS_NAMESERVERS`, default on): a name in a group's match domain
+(`corp.example` and everything under it) is asked from that group's servers over UDP, as the
+official client does, after the NetBird names. With "search domains" enabled for the group, a
+single label is tried in its domains too. An answer without an address from the group's server
+is final; when none of its servers answers (2 s each) the normal DNS servers are asked. A
+primary group (no match domains) is used for all other names only with `CONFIG_NBL_DNS_PRIMARY`
+(default off), so by default the device keeps the DNS servers it got from DHCP for the
+management and relay servers and the rest of the internet. Up to 4 groups, 3 IPv4 servers and
+4 domains each; the device logs the groups it uses and those it cannot.
+
+Not supported: AAAA and CNAME records (skipped), DNS over TCP or IPv6 servers, answering DNS
+queries from other peers. Space: `CONFIG_NBL_DNS_TABLE_SIZE`
 (4096 bytes, about 35 bytes per name); names that do not fit are logged. The example's
 `/resolve?name=N` page shows what `getaddrinfo()` and `nbl_dns_lookup()` return, and `/status`
 shows `dns_names`.
