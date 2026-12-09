@@ -23,6 +23,7 @@
 #include "nbl_croute.h"
 #include "nbl_crypto.h"
 #include "nbl_dns_esp.h"
+#include "nbl_fwd.h"
 #include "nbl_h2.h"
 #include "nbl_netmap.h"
 #include "nbl_relay.h"
@@ -78,6 +79,13 @@ static const char *TAG = "nbl";
 #else
 #define CROUTES 0
 #endif
+#if CROUTES && CONFIG_NBL_DOMAIN_ROUTES
+#define DROUTES NBL_NM_MAX_DROUTES
+_Static_assert(NBL_NM_MAX_DROUTES <= NBL_WG_DGROUPS, "every domain route needs a group in nbl_wg");
+#else
+#define DROUTES 0
+#endif
+#define CR_CANDS (NBL_NM_MAX_CROUTES + NBL_NM_MAX_DROUTES)
 #define OFFER_EVERY_US (15LL * 1000000)
 #define OFFER_MAX_SHIFT 3 /* unanswered offers back off 15, 30, 60, then every 120 s */
 #define PATH_MGMT "/management.ManagementService/"
@@ -198,12 +206,17 @@ static struct {
     bool routing_warned; /* routes for this device seen without CONFIG_NBL_ROUTING (logged once) */
     /* Routes of other peers (CONFIG_NBL_CLIENT_ROUTES): candidates from the last network map, the
      * chosen peers, and the table in effect in lwIP */
-    nbl_cr_route_t cr[NBL_NM_MAX_CROUTES];
+    nbl_cr_route_t cr[CR_CANDS]; /* domain routes too: network 0, prefix 0 */
     int n_cr;
-    nbl_cr_sel_t cr_sel[NBL_NM_MAX_CROUTES];
+    nbl_cr_sel_t cr_sel[CR_CANDS];
     int n_cr_sel;
     nbl_wg_croute_t cr_set[NBL_NM_MAX_CROUTES];
     int n_cr_set;
+    nbl_wg_dgroup_t dg_set[NBL_WG_DGROUPS]; /* domain routes and their routing peers in effect */
+    int n_dg_set;
+    uint32_t dr_group[NBL_NM_MAX_DROUTES]; /* domain routes of the last map, for the log */
+    char dr_name[NBL_NM_MAX_DROUTES][64];
+    int n_dr;
     uint32_t cr_log_sig; /* what the last summary log said */
     char stun_host[HOST_CAP]; /* STUN server from management, "" = none */
     int stun_port;
@@ -1225,14 +1238,22 @@ static void routes_apply(const nbl_netmap_t *nm)
         return;
     }
 #if CONFIG_NBL_ROUTING
-    nbl_acl_net_t nets[NBL_NM_MAX_ROUTES];
+    nbl_acl_net_t nets[NBL_NM_MAX_ROUTES + NBL_NM_MAX_SDROUTES];
     bool masq = false;
-    for (int i = 0; i < nm->n_routes; i++) {
-        nets[i].mask = nbl_nm_mask4(nm->routes[i].prefix);
-        nets[i].net = nm->routes[i].net;
+    int nn = 0;
+    for (int i = 0; i < nm->n_routes; i++, nn++) {
+        nets[nn] = (nbl_acl_net_t){nm->routes[i].net, nbl_nm_mask4(nm->routes[i].prefix), 0};
         masq |= nm->routes[i].masquerade;
     }
-    esp_err_t rc = nbl_route_set(nets, (size_t)nm->n_routes, nm->route_rules, (size_t)nm->n_route_rules, masq);
+    for (int i = 0; i < nm->n_sdroutes; i++, nn++) {
+        nets[nn] = (nbl_acl_net_t){0, 0, nm->sdroutes[i].group};
+        masq |= nm->sdroutes[i].masquerade;
+    }
+    esp_err_t rc = nbl_route_set(nets, (size_t)nn, nm->route_rules, (size_t)nm->n_route_rules, masq);
+    if (rc == ESP_OK) {
+        /* after the address sets exist: answers of the forwarder fill them */
+        rc = nbl_fwd_publish(nm, C.ip_set ? C.my_ip : 0);
+    }
     if (rc != ESP_OK) {
         set_err("Applying the routes failed (%s), reconnecting", esp_err_to_name(rc));
         C.restart = true;
@@ -1240,23 +1261,29 @@ static void routes_apply(const nbl_netmap_t *nm)
     }
     C.st.routes = nm->n_routes;
     C.st.route_rules = nm->n_route_rules;
-    if (nm->routes_mine || C.st.routes) {
-        ESP_LOGI(TAG, "Routing peer: %d network(s)%s, %d route ACL entr%s from %d rule(s): %d not applicable, "
-                      "%d malformed",
-                 nm->n_routes, masq ? " (masquerade)" : "", nm->n_route_rules, nm->n_route_rules == 1 ? "y" : "ies",
-                 nm->rfw_total, nm->rfw_skipped, nm->rfw_malformed);
+    C.st.domain_routes_served = nm->n_sdroutes;
+    if (nm->routes_mine || nn) {
+        ESP_LOGI(TAG, "Routing peer: %d network(s), %d domain route(s)%s, %d route ACL entr%s from %d rule(s): "
+                      "%d not applicable, %d malformed",
+                 nm->n_routes, nm->n_sdroutes, masq ? " (masquerade)" : "", nm->n_route_rules,
+                 nm->n_route_rules == 1 ? "y" : "ies", nm->rfw_total, nm->rfw_skipped, nm->rfw_malformed);
         for (int i = 0; i < nm->n_routes; i++) {
             const uint8_t *b = (const uint8_t *)&nm->routes[i].net;
             ESP_LOGI(TAG, "  route %u.%u.%u.%u/%u%s", b[0], b[1], b[2], b[3], nm->routes[i].prefix,
                      nm->routes[i].prefix == 0 ? " (exit node)" : "");
         }
+        for (int i = 0; i < nm->n_sdroutes; i++) {
+            const char *d = nm->droute_pool + nm->sdroutes[i].off;
+            ESP_LOGI(TAG, "  domain route %s%s (DNS forwarder port %u)", d, nm->sdroutes[i].n_dom > 1 ? ", ..." : "",
+                     nm->dns_fwd_port);
+        }
     }
     if (nm->routes_unsupported) {
-        ESP_LOGW(TAG, "%d route(s) not served: only IPv4 network routes are supported (no IPv6, no domains)",
-                 nm->routes_unsupported);
+        ESP_LOGW(TAG, "%d route(s) not served: only IPv4 network and domain routes are supported", nm->routes_unsupported);
     }
     if (nm->routes_truncated) {
-        ESP_LOGW(TAG, "%d route(s) over the limit of %d not served", nm->routes_truncated, NBL_NM_MAX_ROUTES);
+        ESP_LOGW(TAG, "%d route(s) over the limit of %d networks and %d domain routes not served",
+                 nm->routes_truncated, NBL_NM_MAX_ROUTES, NBL_NM_MAX_SDROUTES);
     }
     if (nm->rfw_truncated) {
         ESP_LOGW(TAG, "Route firewall rules truncated: %d entr%s over CONFIG_NBL_MAX_ROUTE_RULES (%d) dropped",
@@ -1276,11 +1303,23 @@ static void log_net(const char *what, uint32_t net, uint8_t prefix, const char *
     ESP_LOGI(TAG, "%s %u.%u.%u.%u/%u%s", what, b[0], b[1], b[2], b[3], prefix, more);
 }
 
+/* A domain route's first domain, for the log */
+static const char *dr_label(uint32_t group)
+{
+    for (int i = 0; i < C.n_dr; i++) {
+        if (C.dr_group[i] == group) {
+            return C.dr_name[i];
+        }
+    }
+    return "?";
+}
+
 /* Once a second and after each network map: choose the routing peers and hand the result to
  * lwIP when it changed. */
 static void croutes_tick(int64_t now_us)
 {
-    if (!CROUTES || (!C.n_cr && !C.n_cr_sel && !C.n_cr_set)) {
+    if (!CROUTES || (!C.n_cr && !C.n_cr_sel && !C.n_cr_set && !C.n_dg_set)) {
+        C.st.domain_route_ips = 0; /* no domain route: nbl_wg dropped their addresses */
         return;
     }
     /* "connected" for the choice: a session and a packet within CR_HEARD_MS, so that a routing
@@ -1308,48 +1347,94 @@ static void croutes_tick(int64_t now_us)
             C.cr[i].peer = -1; /* the peer is gone (its WireGuard entry could not be re-added) */
         }
     }
-    C.n_cr_sel = nbl_cr_select(C.cr, C.n_cr, ps, MAX_PEERS, C.cr_sel, C.n_cr_sel, CROUTES, now_us / 1000);
+    C.n_cr_sel = nbl_cr_select(C.cr, C.n_cr, ps, MAX_PEERS, C.cr_sel, C.n_cr_sel, CROUTES + DROUTES, now_us / 1000);
     nbl_wg_croute_t tbl[NBL_NM_MAX_CROUTES];
-    int n = 0;
+    nbl_wg_dgroup_t dg[NBL_WG_DGROUPS];
+    int n = 0, ndg = 0;
     for (int i = 0; i < C.n_cr_sel; i++) {
-        const peer_t *p = &C.peers[C.cr_sel[i].peer];
-        if (p->wg_slot >= 0) {
-            tbl[n++] = (nbl_wg_croute_t){C.cr_sel[i].net, nbl_nm_mask4(C.cr_sel[i].prefix), p->wg_slot};
+        const nbl_cr_sel_t *s = &C.cr_sel[i];
+        const peer_t *p = &C.peers[s->peer];
+        if (p->wg_slot < 0) {
+            continue;
+        }
+        if (!s->prefix && !s->net) {
+            if (ndg < (int)NBL_WG_DGROUPS) {
+                dg[ndg++] = (nbl_wg_dgroup_t){s->group, p->wg_slot};
+            }
+        } else if (n < CROUTES) {
+            tbl[n++] = (nbl_wg_croute_t){s->net, nbl_nm_mask4(s->prefix), p->wg_slot};
         }
     }
-    if (n == C.n_cr_set && !memcmp(tbl, C.cr_set, (size_t)n * sizeof(*tbl))) {
-        return;
+    bool nets_same = n == C.n_cr_set && !memcmp(tbl, C.cr_set, (size_t)n * sizeof(*tbl));
+    bool dg_same = ndg == C.n_dg_set && !memcmp(dg, C.dg_set, (size_t)ndg * sizeof(*dg));
+    if (!nets_same && nbl_wg_set_croutes(tbl, (size_t)n) != ESP_OK) {
+        nets_same = true; /* the next tick tries again */
+        n = -1;
     }
-    if (nbl_wg_set_croutes(tbl, (size_t)n) != ESP_OK) {
-        return; /* the next tick tries again */
+    if (!dg_same && nbl_wg_set_dgroups(dg, (size_t)ndg) != ESP_OK) {
+        dg_same = true;
+        ndg = -1;
     }
-    /* log what changed: networks with a new peer, networks no longer routed */
-    for (int i = 0; i < n; i++) {
+    /* log what changed: routes with a new peer, routes no longer used */
+    for (int i = 0; i < C.n_cr_sel; i++) {
+        const nbl_cr_sel_t *s = &C.cr_sel[i];
+        const peer_t *p = &C.peers[s->peer];
+        bool dom = !s->prefix && !s->net;
+        if (p->wg_slot < 0 || (dom ? dg_same : nets_same)) {
+            continue;
+        }
         bool same = false;
-        for (int j = 0; j < C.n_cr_set && !same; j++) {
-            same = !memcmp(&tbl[i], &C.cr_set[j], sizeof(*tbl));
+        if (dom) {
+            for (int j = 0; j < C.n_dg_set && !same; j++) {
+                same = C.dg_set[j].group == s->group && C.dg_set[j].slot == p->wg_slot;
+            }
+        } else {
+            nbl_wg_croute_t e = {s->net, nbl_nm_mask4(s->prefix), p->wg_slot};
+            for (int j = 0; j < C.n_cr_set && !same; j++) {
+                same = !memcmp(&e, &C.cr_set[j], sizeof(e));
+            }
         }
-        if (!same) {
-            const nbl_cr_sel_t *s = &C.cr_sel[i];
-            const peer_t *p = &C.peers[s->peer];
-            char more[64];
-            snprintf(more, sizeof(more), " via peer %.8s (metric %ld, %s)", p->key, (long)s->metric,
-                     !p->up ? "not connected yet" : p->direct ? "direct" : "relayed");
+        if (same) {
+            continue;
+        }
+        char more[64];
+        snprintf(more, sizeof(more), " via peer %.8s (metric %ld, %s)", p->key, (long)s->metric,
+                 !p->up ? "not connected yet" : p->direct ? "direct" : "relayed");
+        if (dom) {
+            ESP_LOGI(TAG, "Domain route %s%s", dr_label(s->group), more);
+        } else {
             log_net("Route", s->net, s->prefix, more);
         }
     }
-    for (int j = 0; j < C.n_cr_set; j++) {
-        bool kept = false;
-        for (int i = 0; i < n && !kept; i++) {
-            kept = tbl[i].net == C.cr_set[j].net && tbl[i].mask == C.cr_set[j].mask;
+    if (!nets_same) {
+        for (int j = 0; j < C.n_cr_set; j++) {
+            bool kept = false;
+            for (int i = 0; i < n && !kept; i++) {
+                kept = tbl[i].net == C.cr_set[j].net && tbl[i].mask == C.cr_set[j].mask;
+            }
+            if (!kept) {
+                log_net("Route", C.cr_set[j].net, (uint8_t)__builtin_popcount(C.cr_set[j].mask), " removed");
+            }
         }
-        if (!kept) {
-            log_net("Route", C.cr_set[j].net, (uint8_t)__builtin_popcount(C.cr_set[j].mask), " removed");
-        }
+        memcpy(C.cr_set, tbl, (size_t)n * sizeof(*tbl));
+        C.n_cr_set = n;
+        C.st.client_routes = n;
     }
-    memcpy(C.cr_set, tbl, (size_t)n * sizeof(*tbl));
-    C.n_cr_set = n;
-    C.st.client_routes = n;
+    if (!dg_same) {
+        for (int j = 0; j < C.n_dg_set; j++) {
+            bool kept = false;
+            for (int i = 0; i < ndg && !kept; i++) {
+                kept = dg[i].group == C.dg_set[j].group;
+            }
+            if (!kept) {
+                ESP_LOGI(TAG, "Domain route %s removed", dr_label(C.dg_set[j].group));
+            }
+        }
+        memcpy(C.dg_set, dg, (size_t)ndg * sizeof(*dg));
+        C.n_dg_set = ndg;
+        C.st.domain_routes = ndg;
+    }
+    C.st.domain_route_ips = nbl_wg_droute_count();
 }
 
 /* The routes of other peers in a network map: the candidates for croutes_tick() */
@@ -1378,20 +1463,46 @@ static void croutes_apply(const nbl_netmap_t *nm)
         nopeer += !p;
         C.cr[C.n_cr++] = (nbl_cr_route_t){c->net, c->prefix, c->group, c->metric, p ? (int)(p - C.peers) : -1};
     }
+    /* domain routes: only if the routing peers resolve their domains (account setting) */
+    C.n_dr = 0;
+    for (int i = 0; DROUTES && nm->droute_via_peer && i < nm->n_droutes; i++) {
+        const nbl_nm_droute_t *d = &nm->droutes[i];
+        const peer_t *p = peer_by_key(d->peer);
+        nopeer += !p;
+        C.cr[C.n_cr++] = (nbl_cr_route_t){0, 0, d->group, d->metric, p ? (int)(p - C.peers) : -1};
+        bool known = false;
+        for (int j = 0; j < C.n_dr && !known; j++) {
+            known = C.dr_group[j] == d->group;
+        }
+        if (!known) {
+            C.dr_group[C.n_dr] = d->group;
+            snprintf(C.dr_name[C.n_dr], sizeof(C.dr_name[0]), "%.48s%s", nm->droute_pool + d->off,
+                     d->n_dom > 1 ? " and more" : "");
+            C.n_dr++;
+        }
+    }
     /* a summary when it changes: the map is resent for every change in the account */
     uint32_t sig = nbl_cr_hash_add(NBL_CR_HASH_INIT, C.cr, (size_t)C.n_cr * sizeof(C.cr[0]));
-    int counts[] = {nm->n_croutes, exits, bad, own, nopeer, nm->croutes_unsupported, nm->croutes_truncated};
+    int counts[] = {nm->n_croutes, exits, bad, own, nopeer, nm->croutes_unsupported, nm->croutes_truncated,
+                    nm->n_droutes, nm->droutes_truncated, nm->droute_via_peer};
     sig = nbl_cr_hash_add(sig, counts, sizeof(counts));
-    if (sig != C.cr_log_sig && (nm->n_croutes || nm->croutes_unsupported || C.cr_log_sig)) {
+    int all = nm->n_croutes + nm->croutes_unsupported + nm->n_droutes + nm->droutes_truncated;
+    if (sig != C.cr_log_sig && (all || C.cr_log_sig)) {
         C.cr_log_sig = sig;
         if (!CROUTES) {
-            ESP_LOGI(TAG, "%d route(s) of other peers not used: CONFIG_NBL_CLIENT_ROUTES is off",
-                     nm->n_croutes + nm->croutes_unsupported);
+            ESP_LOGI(TAG, "%d route(s) of other peers not used: CONFIG_NBL_CLIENT_ROUTES is off", all);
         } else {
-            ESP_LOGI(TAG, "Routes of other peers: %d usable, %d exit node(s) not used, %d not usable (too wide, "
-                          "special or overlapping NetBird), %d served by this device, %d without a known routing "
-                          "peer, %d IPv6/domain/unreadable, %d over the limit",
-                     C.n_cr, exits, bad, own, nopeer, nm->croutes_unsupported, nm->croutes_truncated);
+            int dr_used = DROUTES && nm->droute_via_peer ? nm->n_droutes : 0;
+            ESP_LOGI(TAG, "Routes of other peers: %d usable (%d domain route(s)), %d exit node(s) not used, %d not "
+                          "usable (too wide, special or overlapping NetBird), %d served by this device, %d without "
+                          "a known routing peer, %d IPv6/unreadable, %d over the limit",
+                     C.n_cr, dr_used, exits, bad, own, nopeer, nm->croutes_unsupported,
+                     nm->croutes_truncated + nm->droutes_truncated);
+            if (nm->n_droutes > dr_used) {
+                ESP_LOGW(TAG, "%d domain route(s) not used: %s", nm->n_droutes - dr_used,
+                         !DROUTES ? "CONFIG_NBL_DOMAIN_ROUTES is off"
+                                  : "the account does not let routing peers resolve their domains");
+            }
         }
     }
     croutes_tick(esp_timer_get_time());
@@ -1652,6 +1763,38 @@ static int ice_poll(int64_t now)
     return direct;
 }
 
+#if CONFIG_NBL_DNS
+/* The host of "scheme://host[:port][/...]" into out */
+static void url_host(const char *url, char *out, size_t cap)
+{
+    const char *p = strstr(url, "://");
+    p = p ? p + 3 : url;
+    size_t l = strcspn(p, ":/");
+    snprintf(out, cap, "%.*s", (int)(l < cap ? l : cap - 1), p);
+}
+
+/* NetBird's own servers are never resolved through a domain route (nbl_dns_set_servers()) */
+static void servers_publish(const nbl_netmap_t *nm)
+{
+    static char relay[NBL_NM_RELAY_LIST][HOST_CAP]; /* kept: not every sync carries the relays */
+    static int n_relay;
+    if (nm->has_relay) {
+        for (n_relay = 0; n_relay < nm->n_relay_list; n_relay++) {
+            url_host(nm->relay_list[n_relay], relay[n_relay], sizeof(relay[n_relay]));
+        }
+    }
+    const char *names[3 + NBL_NM_RELAY_LIST];
+    int n = 0;
+    names[n++] = C.mgmt_host;
+    names[n++] = C.sig_host;
+    names[n++] = C.stun_host;
+    for (int i = 0; i < n_relay; i++) {
+        names[n++] = relay[i];
+    }
+    nbl_dns_set_servers(names, n);
+}
+#endif
+
 static void apply_sync(const uint8_t *pt, size_t len)
 {
     nbl_netmap_t *nm = calloc(1, sizeof(*nm));
@@ -1709,6 +1852,9 @@ static void apply_sync(const uint8_t *pt, size_t len)
     if (nm->has_config) {
         stun_want(nm->stun_uri);
     }
+#if CONFIG_NBL_DNS
+    servers_publish(nm);
+#endif
     if (nm->has_map) {
         apply_map(nm);
 #if CONFIG_NBL_DNS
@@ -2121,7 +2267,7 @@ void nbl_get_status(nbl_status_t *out)
     }
     xSemaphoreTake(s_st_mu, portMAX_DELAY);
     *out = s_st_pub;
-    xSemaphoreGive(s_st_mu);
+    xSemaphoreGive(s_st_mu);    out->domain_route_fwd_ips = nbl_wg_fwd_count(); /* a word, read as is */
 }
 
 void nbl_forget(void)

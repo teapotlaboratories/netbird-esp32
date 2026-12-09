@@ -59,7 +59,7 @@ menu "netbird-lite"
             used entry is replaced.
 
     config NBL_ROUTING
-        bool "Act as a routing peer (network routes, exit node)"
+        bool "Act as a routing peer (network and domain routes, exit node)"
         default n
         select LWIP_IP_FORWARD
         select LWIP_IPV4_NAPT
@@ -70,7 +70,8 @@ menu "netbird-lite"
             the server sends for a route without access control groups). Routes with
             "masquerade" are NATed to the device's own address (lwIP NAPT); without it the
             routed network needs a route back to the NetBird network via this device.
-            Only IPv4 network routes are served: no IPv6, no domain routes.
+            Domain routes are served with a DNS forwarder on the NetBird address: traffic is
+            forwarded only to the addresses it handed out for the route's domains. IPv4 only.
 
             Enables lwIP IP forwarding and NAPT for the whole stack: the device may then
             also forward between its other interfaces. Every packet crosses the relay, so
@@ -82,6 +83,18 @@ menu "netbird-lite"
         default 16
         range 1 128
 
+    config NBL_MAX_FWD_DOMAIN_IPS
+        int "Maximum number of addresses for domain routes served"
+        depends on NBL_ROUTING
+        default 64
+        range 8 256
+        help
+            For a domain route this device serves, its DNS forwarder answers the other peers'
+            queries for the route's domains and lets their traffic through to the addresses of
+            the answers only (as the official client). This many addresses are kept, 12 bytes
+            each; when the table is full the least recently resolved one is dropped, and traffic
+            to it is no longer forwarded until a peer resolves the name again.
+
     config NBL_CLIENT_ROUTES
         bool "Use routes served by other peers"
         default y
@@ -90,8 +103,9 @@ menu "netbird-lite"
             network route of a group the device is in) through the tunnel to that routing
             peer, as the official client does. With several routing peers for one network the
             device picks one in the official client's order: connected, lower metric, direct
-            path. Only IPv4 network routes; not used: exit nodes (0.0.0.0/0), domain routes,
-            networks as wide as /7 or wider, and networks the device serves itself. A network
+            path. IPv4 network routes, and domain routes with NBL_DOMAIN_ROUTES; not used: exit
+            nodes (0.0.0.0/0), networks as wide as /7 or wider, and networks the device serves
+            itself. A network
             the device is directly connected to (its LAN) keeps going to the LAN.
 
             The connections to the management, signal and relay servers are bound to the
@@ -104,6 +118,28 @@ menu "netbird-lite"
         depends on NBL_CLIENT_ROUTES
         default 16
         range 1 32
+
+    config NBL_DOMAIN_ROUTES
+        bool "Use domain routes served by other peers"
+        depends on NBL_CLIENT_ROUTES && NBL_DNS
+        default y
+        help
+            For a domain route (a route for domains such as example.com or *.example.com) the
+            device asks the routing peer's DNS forwarder for the name, as the official client
+            does, and sends the addresses of the answer through that routing peer. Needs the
+            lwIP resolve hook (CONFIG_LWIP_HOOK_NETCONN_EXT_RESOLVE_CUSTOM): names resolved
+            with getaddrinfo() and gethostbyname() are covered, the raw dns_gethostbyname()
+            API (SNTP) is not. Only with the account setting that lets routing peers resolve
+            the domains (the default); without it the domain routes are not used.
+
+    config NBL_MAX_DOMAIN_ROUTE_IPS
+        int "Maximum number of addresses kept for domain routes"
+        depends on NBL_DOMAIN_ROUTES
+        default 32
+        range 4 128
+        help
+            Addresses from DNS answers for domain routes, 12 bytes each. When the table is
+            full the least recently resolved address is dropped.
 
     config NBL_DIRECT
         bool "Direct peer-to-peer connections (ICE)"

@@ -43,6 +43,11 @@ static const char *TAG = "nbl_wg";
 #else
 #define CROUTES 0
 #endif
+#if CROUTES && defined(CONFIG_NBL_DOMAIN_ROUTES) && CONFIG_NBL_DOMAIN_ROUTES
+#define DROUTE_IPS CONFIG_NBL_MAX_DOMAIN_ROUTE_IPS
+#else
+#define DROUTE_IPS 0
+#endif
 
 void wireguardif_network_rx(void *arg, struct udp_pcb *pcb, struct pbuf *p, const ip_addr_t *addr, u16_t port);
 
@@ -101,6 +106,15 @@ static nbl_acl_rule_t *s_route_rules; /* routing peer: rules and networks for fo
 static size_t s_nroute_rules;
 static nbl_acl_net_t *s_nets;
 static size_t s_nnets;
+#if defined(CONFIG_NBL_ROUTING) && CONFIG_NBL_ROUTING
+#define FWD_IPS CONFIG_NBL_MAX_FWD_DOMAIN_IPS
+/* Domain routes served: the addresses our DNS forwarder handed out, per address set; the least
+ * recently resolved one makes room when the table is full. */
+static nbl_acl_dip_t s_dips[FWD_IPS];
+static uint32_t s_dips_seen[FWD_IPS];
+static size_t s_ndips;
+#endif
+static uint16_t s_open_udp; /* the DNS forwarder's port, open to every peer */
 static bool s_napt;
 
 /* Shared with other tasks */
@@ -132,11 +146,51 @@ static struct udp_pcb *s_pcb; /* shared port: direct WireGuard and ICE (lwIP con
 static nbl_wg_croute_t s_cr[CROUTES]; /* networks sent through a routing peer */
 static size_t s_ncr;
 #endif
+#if DROUTE_IPS
+/* Domain routes: the addresses their domains resolved to, each sent through the routing peer of
+ * its route (group); the least recently resolved one makes room when the table is full. */
+typedef struct {
+    uint32_t ip;    /* network order */
+    uint32_t group;
+    uint32_t name;  /* hash of the name that resolved to it (keepRoute off: replaced per name) */
+    uint32_t seen;  /* wireguard_sys_now() of the last answer with it */
+} dr_ip_t;
+static dr_ip_t s_dr[DROUTE_IPS];
+static size_t s_ndr;
+static nbl_wg_dgroup_t s_drg[NBL_WG_DGROUPS];
+static size_t s_ndrg;
+
+static int drg_slot(uint32_t group)
+{
+    for (size_t i = 0; i < s_ndrg; i++) {
+        if (s_drg[i].group == group) {
+            return s_drg[i].slot;
+        }
+    }
+    return -1;
+}
+#endif
+#if DROUTE_IPS
+#define DROUTE_COUNT() s_ndr
+#else
+#define DROUTE_COUNT() 0
+#endif
 static bool s_bypass; /* set while this file sends on the uplink: routes are not followed */
 
-/* Index of the routed network with the longest prefix containing dest (network order), or -1 */
-static int cr_find(uint32_t dest)
+/* WireGuard slot of the routing peer for dest (network order), or -1: a domain route's address
+ * (a /32), otherwise the routed network with the longest prefix containing dest. */
+static int cr_slot(uint32_t dest)
 {
+#if DROUTE_IPS
+    for (size_t i = 0; i < s_ndr; i++) {
+        if (s_dr[i].ip == dest) {
+            int slot = drg_slot(s_dr[i].group);
+            if (slot >= 0) {
+                return slot;
+            }
+        }
+    }
+#endif
     int best = -1;
 #if CROUTES
     for (size_t i = 0; i < s_ncr; i++) {
@@ -145,22 +199,23 @@ static int cr_find(uint32_t dest)
             best = (int)i;
         }
     }
+    return best < 0 ? -1 : s_cr[best].slot;
 #else
     (void)dest;
-#endif
     return best;
+#endif
 }
 
 struct wireguard_peer *nbl_wg_route_peer(struct wireguard_device *device, const ip4_addr_t *dest)
 {
-    int i = cr_find(ip4_addr_get_u32(dest));
+    int slot = cr_slot(ip4_addr_get_u32(dest));
 #if CROUTES
-    if (i >= 0) {
-        return peer_lookup_by_peer_index(device, (u8_t)s_cr[i].slot);
+    if (slot >= 0) {
+        return peer_lookup_by_peer_index(device, (u8_t)slot);
     }
 #endif
     (void)device;
-    (void)i;
+    (void)slot;
     return NULL;
 }
 
@@ -175,6 +230,13 @@ bool nbl_wg_route_src_ok(struct wireguard_device *device, struct wireguard_peer 
             return true;
         }
     }
+#if DROUTE_IPS
+    for (size_t i = 0; i < s_ndr; i++) {
+        if (s_dr[i].ip == a && drg_slot(s_dr[i].group) == slot) {
+            return true;
+        }
+    }
+#endif
 #endif
     (void)device;
     (void)peer;
@@ -208,9 +270,9 @@ static bool cr_connected(const ip4_addr_t *dest)
 struct netif *__real_ip4_route_src_hook(const ip4_addr_t *src, const ip4_addr_t *dest);
 struct netif *__wrap_ip4_route_src_hook(const ip4_addr_t *src, const ip4_addr_t *dest)
 {
-    if (!s_bypass && s_ncr && s_netif_ready && dest && netif_is_up(&s_netif) &&
+    if (!s_bypass && (s_ncr || DROUTE_COUNT()) && s_netif_ready && dest && netif_is_up(&s_netif) &&
         (!src || ip4_addr_isany(src) || ip4_addr_eq(src, netif_ip4_addr(&s_netif))) &&
-        cr_find(ip4_addr_get_u32(dest)) >= 0 && !cr_connected(dest)) {
+        cr_slot(ip4_addr_get_u32(dest)) >= 0 && !cr_connected(dest)) {
         return &s_netif;
     }
     return __real_ip4_route_src_hook(src, dest);
@@ -245,6 +307,135 @@ esp_err_t nbl_wg_set_croutes(const nbl_wg_croute_t *r, size_t n)
     }
     struct cr_arg a = {r, n};
     return tcpip_callback_wait(cr_set_cb, &a) == ERR_OK ? ESP_OK : ESP_ERR_NO_MEM;
+}
+
+/* ---------------- Domain routes (addresses from DNS answers) ---------------- */
+
+struct dg_arg {
+    const nbl_wg_dgroup_t *g;
+    size_t n;
+};
+
+static void dg_set_cb(void *a)
+{
+#if DROUTE_IPS
+    struct dg_arg *x = a;
+    memcpy(s_drg, x->g, x->n * sizeof(*s_drg));
+    s_ndrg = x->n;
+    size_t k = 0; /* addresses of routes that are gone are dropped */
+    for (size_t i = 0; i < s_ndr; i++) {
+        bool keep = false;
+        for (size_t j = 0; j < s_ndrg && !keep; j++) {
+            keep = s_drg[j].group == s_dr[i].group;
+        }
+        if (keep) {
+            s_dr[k++] = s_dr[i];
+        }
+    }
+    s_ndr = k;
+#else
+    (void)a;
+#endif
+}
+
+esp_err_t nbl_wg_set_dgroups(const nbl_wg_dgroup_t *g, size_t n)
+{
+    if (n > NBL_WG_DGROUPS) {
+        return ESP_ERR_INVALID_SIZE;
+    }
+    struct dg_arg a = {g, n};
+    return tcpip_callback_wait(dg_set_cb, &a) == ERR_OK ? ESP_OK : ESP_ERR_NO_MEM;
+}
+
+struct dr_add_arg {
+    uint32_t group, name;
+    const uint32_t *ip;
+    int n;
+    bool keep;
+    bool ok;
+};
+
+static void dr_add_cb(void *a)
+{
+#if DROUTE_IPS
+    struct dr_add_arg *x = a;
+    x->ok = drg_slot(x->group) >= 0;
+    if (!x->ok) {
+        return; /* the route is gone, or has no routing peer: nothing to send it to */
+    }
+    uint32_t now = wireguard_sys_now();
+    size_t k = 0;
+    for (size_t i = 0; i < s_ndr; i++) {
+        bool in = false;
+        for (int j = 0; j < x->n && !in; j++) {
+            in = s_dr[i].ip == x->ip[j];
+        }
+        /* without keepRoute the name's addresses are those of its last answer */
+        if (x->keep || in || s_dr[i].group != x->group || s_dr[i].name != x->name) {
+            s_dr[k++] = s_dr[i];
+        }
+    }
+    s_ndr = k;
+    for (int j = 0; j < x->n; j++) {
+        dr_ip_t *e = NULL;
+        for (size_t i = 0; i < s_ndr && !e; i++) {
+            if (s_dr[i].ip == x->ip[j] && s_dr[i].group == x->group) {
+                e = &s_dr[i];
+            }
+        }
+        if (!e && s_ndr < DROUTE_IPS) {
+            e = &s_dr[s_ndr++];
+        }
+        if (!e) { /* full: the least recently resolved address makes room */
+            e = &s_dr[0];
+            for (size_t i = 1; i < s_ndr; i++) {
+                if ((int32_t)(s_dr[i].seen - e->seen) < 0) {
+                    e = &s_dr[i];
+                }
+            }
+        }
+        *e = (dr_ip_t){x->ip[j], x->group, x->name, now};
+    }
+#else
+    (void)a;
+#endif
+}
+
+bool nbl_wg_droute_add(uint32_t group, uint32_t name, const uint32_t *ip, int n, bool keep)
+{
+    struct dr_add_arg a = {group, name, ip, n, keep, false};
+    return n >= 0 && tcpip_callback_wait(dr_add_cb, &a) == ERR_OK && a.ok;
+}
+
+struct dr_peer_arg {
+    uint32_t group;
+    uint32_t ip;
+};
+
+static void dr_peer_cb(void *a)
+{
+#if DROUTE_IPS
+    struct dr_peer_arg *x = a;
+    int slot = drg_slot(x->group);
+    x->ip = slot >= 0 && s_slot_mask[slot] == 0xffffffffu ? s_slot_ip[slot] : 0;
+#else
+    (void)a;
+#endif
+}
+
+bool nbl_wg_droute_peer(uint32_t group, uint32_t *peer_ip)
+{
+    struct dr_peer_arg a = {group, 0};
+    if (tcpip_callback_wait(dr_peer_cb, &a) != ERR_OK || !a.ip) {
+        return false;
+    }
+    *peer_ip = a.ip;
+    return true;
+}
+
+int nbl_wg_droute_count(void)
+{
+    return (int)DROUTE_COUNT();
 }
 
 struct up_arg {
@@ -315,7 +506,13 @@ static err_t wg_input(struct pbuf *p, struct netif *n)
 {
     uint8_t h[NBL_ACL_HDR_MAX];
     u16_t len = pbuf_copy_partial(p, h, sizeof(h), 0);
-    nbl_acl_policy_t pol = {s_rules, s_nrules, s_route_rules, s_nroute_rules, s_nets, s_nnets};
+    nbl_acl_policy_t pol = {s_rules, s_nrules, s_route_rules, s_nroute_rules, s_nets, s_nnets,
+#ifdef FWD_IPS
+                            s_dips, s_ndips,
+#else
+                            NULL, 0,
+#endif
+                            s_open_udp};
     bool pass;
     if (atomic_load_explicit(&s_enforce, memory_order_relaxed)) {
         pass = nbl_acl_check_ex(&s_acl, &pol, h, len, now_s());
@@ -354,9 +551,8 @@ static err_t wg_output(struct netif *n, struct pbuf *p, const ip4_addr_t *ipaddr
             }
         }
 #if CROUTES
-        int r = slot < 0 ? cr_find(a) : -1;
-        if (r >= 0) {
-            slot = s_cr[r].slot; /* a network routed through that peer */
+        if (slot < 0) {
+            slot = cr_slot(a); /* a network or domain routed through that peer */
         }
 #endif
         if (slot >= 0) {
@@ -439,6 +635,84 @@ static void route_set_cb(void *a)
     x->nets = on;
     x->rules = orl;
     x->rc = ESP_OK;
+#ifdef FWD_IPS
+    size_t k = 0; /* addresses of domain routes no longer served are dropped */
+    for (size_t i = 0; i < s_ndips; i++) {
+        bool keep = false;
+        for (size_t j = 0; j < s_nnets && !keep; j++) {
+            keep = s_nets[j].dset == s_dips[i].set;
+        }
+        if (keep) {
+            s_dips_seen[k] = s_dips_seen[i];
+            s_dips[k++] = s_dips[i];
+        }
+    }
+    s_ndips = k;
+#endif
+}
+
+struct fwd_add_arg {
+    const uint32_t *sets;
+    int ns;
+    const uint32_t *ip;
+    int n;
+};
+
+static void fwd_add_cb(void *a)
+{
+#ifdef FWD_IPS
+    struct fwd_add_arg *x = a;
+    uint32_t now = wireguard_sys_now();
+    for (int s = 0; s < x->ns; s++) {
+        for (int j = 0; j < x->n; j++) {
+            size_t e = s_ndips;
+            for (size_t i = 0; i < s_ndips && e == s_ndips; i++) {
+                if (s_dips[i].ip == x->ip[j] && s_dips[i].set == x->sets[s]) {
+                    e = i;
+                }
+            }
+            if (e == s_ndips && s_ndips == FWD_IPS) { /* full: the oldest makes room */
+                e = 0;
+                for (size_t i = 1; i < s_ndips; i++) {
+                    if ((int32_t)(s_dips_seen[i] - s_dips_seen[e]) < 0) {
+                        e = i;
+                    }
+                }
+            } else if (e == s_ndips) {
+                s_ndips++;
+            }
+            s_dips[e] = (nbl_acl_dip_t){x->ip[j], x->sets[s]};
+            s_dips_seen[e] = now;
+        }
+    }
+#else
+    (void)a;
+#endif
+}
+
+esp_err_t nbl_wg_fwd_add(const uint32_t *sets, int ns, const uint32_t *ip, int n)
+{
+    struct fwd_add_arg a = {sets, ns, ip, n};
+    return tcpip_callback_wait(fwd_add_cb, &a) == ERR_OK ? ESP_OK : ESP_ERR_NO_MEM;
+}
+
+static void open_udp_cb(void *a)
+{
+    s_open_udp = (uint16_t)(uintptr_t)a;
+}
+
+esp_err_t nbl_wg_fwd_port(uint16_t port)
+{
+    return tcpip_callback_wait(open_udp_cb, (void *)(uintptr_t)port) == ERR_OK ? ESP_OK : ESP_ERR_NO_MEM;
+}
+
+int nbl_wg_fwd_count(void)
+{
+#ifdef FWD_IPS
+    return (int)s_ndips;
+#else
+    return 0;
+#endif
 }
 
 esp_err_t nbl_route_set(const nbl_acl_net_t *nets, size_t nn, const nbl_acl_rule_t *rules, size_t n,

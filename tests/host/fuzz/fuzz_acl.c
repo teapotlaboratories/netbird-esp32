@@ -138,6 +138,7 @@ int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size)
             .action = (r[3] & 0x80) ? r[3] : (r[3] & 1),
             .p0 = (uint16_t)(r[4] << 8 | r[5]),
             .p1 = (uint16_t)(r[6] << 8 | r[7]),
+            .dset = (r[3] & 0x20) ? 1u + (r[3] & 1) : 0, /* some rules name a domain route's set */
         };
         if ((r[3] & 0x40) && rules[i].p0 > rules[i].p1) { /* mostly sane ranges, some empty */
             uint16_t x = rules[i].p0;
@@ -151,9 +152,15 @@ int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size)
     unsigned mode = (data[0] >> 4) & 3;
     static const uint8_t netsrc[4][5] = {{0}, {10, 0, 0, 0, 8}, {0, 0, 0, 0, 0}, {100, 64, 0, 0, 10}};
     uint32_t nm = netsrc[mode][4] ? ~0u << (32 - netsrc[mode][4]) : 0;
-    nbl_acl_net_t net = {ip4(netsrc[mode][0], netsrc[mode][1], netsrc[mode][2], netsrc[mode][3]),
-                         ip4((uint8_t)(nm >> 24), (uint8_t)(nm >> 16), (uint8_t)(nm >> 8), (uint8_t)nm)};
-    nbl_acl_policy_t pol = {rules, n, rules, n, &net, mode ? 1 : 0};
+    nbl_acl_net_t net[2] = {{ip4(netsrc[mode][0], netsrc[mode][1], netsrc[mode][2], netsrc[mode][3]),
+                             ip4((uint8_t)(nm >> 24), (uint8_t)(nm >> 16), (uint8_t)(nm >> 8), (uint8_t)nm), 0},
+                            {0, 0, 1}};
+    /* domain route sets: 10.0.0.1 is in set 1 (served) and 2 (not served); in mode 3 it lies
+     * outside the routed network, so only the set can let it through */
+    nbl_acl_dip_t dips[3] = {{addr(4), 2}, {addr(1), 1}, {addr(4), 1}};
+    nbl_acl_policy_t pol = {.rules = rules, .n = n, .route_rules = rules, .rn = n, .nets = net,
+                            .nn = mode ? 2 : 0, .dips = dips, .dn = mode == 3 ? 3 : 0,
+                            .open_udp = (data[0] & 0x08) ? 53 : 0};
     const uint32_t overlay_mask = ip4(255, 255, 0, 0);
     nbl_acl_init(&st, LOCAL);
     st.local_mask = overlay_mask;
@@ -201,7 +208,8 @@ int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size)
             memcpy(&dst, b + 16, 4);
             if (dst != LOCAL) {
                 const uint8_t *d = (const uint8_t *)&dst;
-                if (!mode || (dst & net.mask) != net.net || (dst & overlay_mask) == (LOCAL & overlay_mask) ||
+                bool routed = (dst & net[0].mask) == net[0].net || (mode == 3 && dst == addr(4));
+                if (!mode || !routed || (dst & overlay_mask) == (LOCAL & overlay_mask) ||
                     d[0] == 0 || d[0] == 127 || d[0] >= 224) {
                     abort(); /* forwarded although not to a routed network */
                 }

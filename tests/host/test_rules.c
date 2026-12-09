@@ -642,7 +642,7 @@ static void test_routes(void)
                            .proto = TCP, .pi = 1, .pi_a = 80});
     w_rrule(&map, &(rfw_t){.src = {"100.64.0.2/32"}, .dest = "192.168.1.0/24", .proto = UDP, .pi = 2,
                            .pi_a = 5000, .pi_b = 5010});
-    w_rrule(&map, &(rfw_t){.src = {"0.0.0.0/0"}, .dest = "0.0.0.0/0", .dynamic = true}); /* domain route */
+    w_rrule(&map, &(rfw_t){.src = {"0.0.0.0/0"}, .dest = "0.0.0.0/0", .proto = ALL, .dynamic = true}); /* domains */
     w_sync(&msg, &map);
     CHECK(decode(&msg, 8) == 0);
     CHECK(g_nm.routes_total == 8 && g_nm.routes_mine == 6 && g_nm.routes_unsupported == 3);
@@ -653,8 +653,12 @@ static void test_routes(void)
     CHECK(!strcmp(g_nm.croutes[0].peer, KEY_A) && g_nm.croutes[0].group == nbl_cr_hash("net-id", 6));
     CHECK(g_nm.routes[0].net == 0 && g_nm.routes[0].prefix == 0 && g_nm.routes[0].masquerade);
     CHECK(g_nm.routes[1].net == ip("192.168.1.0") && g_nm.routes[1].prefix == 24 && g_nm.routes[1].masquerade);
-    CHECK(g_nm.rfw_total == 5 && g_nm.rfw_skipped == 2 && g_nm.rfw_malformed == 0 && !g_nm.route_deny_lost);
-    CHECK(g_nm.n_route_rules == 4);
+    CHECK(g_nm.rfw_total == 5 && g_nm.rfw_skipped == 1 && g_nm.rfw_malformed == 0 && !g_nm.route_deny_lost);
+    CHECK(g_nm.n_route_rules == 5);
+    /* the domain rule: any destination of the set of its domains (example.com) */
+    CHECK(g_nm.route_rules[4].dmask == 0 && g_nm.route_rules[4].mask == 0 &&
+          g_nm.route_rules[4].dset == nbl_nm_dom_set_end(nbl_nm_dom_set_add(0, "example.com", 11)));
+    CHECK(g_nm.n_sdroutes == 0);
     CHECK(rrule_is(0, "0.0.0.0", 0, "0.0.0.0", 0, 0, 0, 0, NBL_ACL_ACCEPT));
     CHECK(rrule_is(1, "100.64.0.2", 32, "192.168.1.0", 24, 6, 80, 80, NBL_ACL_ACCEPT));
     CHECK(rrule_is(2, "100.64.0.3", 32, "192.168.1.0", 24, 6, 80, 80, NBL_ACL_ACCEPT));
@@ -723,6 +727,220 @@ static void w_croute(buf_t *map, const char *network, int type, const char *peer
         w_str(&m, 7, netid);
     }
     w_msg(map, 5, &m);
+}
+
+/* Domain route of another peer: NetworkType 3, the placeholder network, domains */
+static void w_droute(buf_t *map, const char *const *dom, int n, const char *peer, int64_t metric, const char *netid,
+                     bool keep)
+{
+    buf_t m = {.n = 0};
+    w_str(&m, 2, "192.0.2.0/32");
+    w_int(&m, 3, 3);
+    w_str(&m, 4, peer);
+    if (metric) {
+        w_int(&m, 5, (uint64_t)metric);
+    }
+    if (netid) {
+        w_str(&m, 7, netid);
+    }
+    for (int i = 0; i < n; i++) {
+        w_str(&m, 8, dom[i]);
+    }
+    if (keep) {
+        w_int(&m, 9, 1);
+    }
+    w_msg(map, 5, &m);
+}
+
+/* Domain routes this device serves (DNS forwarder) and their route firewall rules */
+static void w_rrule_dom(buf_t *map, const char *const *dom, int n, const char *src)
+{
+    buf_t m = {.n = 0};
+    w_str(&m, 1, src);
+    w_str(&m, 3, "0.0.0.0/0");
+    w_int(&m, 4, 1); /* ALL */
+    w_int(&m, 6, 1);
+    for (int i = 0; i < n; i++) {
+        w_str(&m, 7, dom[i]);
+    }
+    w_msg(map, 10, &m);
+}
+
+static void test_sdroutes(void)
+{
+    static buf_t map, msg;
+    const char *a[] = {"*.Example.com", "api.example.org."};
+    const char *a_rev[] = {"API.example.org", "*.example.com"};
+    const char *b[] = {"other.net"};
+    const char *c[] = {"c.net"}, *d[] = {"d.net"}, *e[] = {"e.net"}, *f[] = {"f.net"};
+    const char *bad[] = {"not a name"};
+    w_map_head(&map, 7, "100.64.0.1/16");
+    w_droute(&map, a, 2, KEY_OWN, 0, "web", false);
+    w_droute(&map, a_rev, 2, KEY_OWN, 0, "web2", false); /* the same domains: one route */
+    w_droute(&map, b, 1, KEY_OWN, 0, "other", false);
+    w_droute(&map, bad, 1, KEY_OWN, 0, "bad", false);   /* a bad domain: not served */
+    w_droute(&map, c, 1, KEY_OWN, 0, "c", false);
+    w_droute(&map, d, 1, KEY_OWN, 0, "d", false);
+    w_droute(&map, e, 1, KEY_OWN, 0, "e", false);       /* the fifth: over the limit */
+    w_rrule_dom(&map, a_rev, 2, "100.64.0.2/32");
+    w_rrule_dom(&map, b, 1, "0.0.0.0/0");
+    w_rrule_dom(&map, bad, 1, "0.0.0.0/0");             /* malformed: dropped (and an ACCEPT) */
+    w_rrule_dom(&map, f, 0, "0.0.0.0/0");               /* no domains: not applicable */
+    w_sync(&msg, &map);
+    CHECK(decode(&msg, 8) == 0);
+    CHECK(g_nm.routes_mine == 7 && g_nm.n_sdroutes == 4 && g_nm.routes_truncated == 2 && g_nm.n_droutes == 0);
+    uint32_t sa = nbl_nm_dom_set_end(nbl_nm_dom_set_add(nbl_nm_dom_set_add(0, "*.example.com", 13), "api.example.org", 15));
+    uint32_t sb = nbl_nm_dom_set_end(nbl_nm_dom_set_add(0, "other.net", 9));
+    CHECK(sa != sb && sa != 0 && g_nm.sdroutes[0].group == sa && g_nm.sdroutes[1].group == sb);
+    CHECK(!strcmp(g_nm.droute_pool + g_nm.sdroutes[0].off, "*.example.com") && g_nm.sdroutes[0].n_dom == 2);
+    CHECK(!strcmp(g_nm.droute_pool + g_nm.sdroutes[3].off, "d.net"));
+    CHECK(g_nm.rfw_total == 4 && g_nm.rfw_skipped == 1 && g_nm.rfw_malformed == 1 && g_nm.n_route_rules == 2);
+    CHECK(g_nm.route_rules[0].dset == sa && g_nm.route_rules[0].src == ip("100.64.0.2") &&
+          g_nm.route_rules[0].mask == 0xffffffffu && g_nm.route_rules[0].dmask == 0);
+    CHECK(g_nm.route_rules[1].dset == sb && g_nm.route_rules[1].mask == 0);
+    /* the set does not depend on the order of the domains, and never is 0 */
+    CHECK(nbl_nm_dom_set_end(0) != 0);
+}
+
+/* The forwarder's DNS messages */
+static void test_fwd_dns(void)
+{
+    uint8_t q[300], r[512];
+    char name[NBL_DNS_NAME_CAP];
+    uint16_t qt;
+    size_t qe;
+    int ql = nbl_dns_query(q, sizeof(q), 0x1234, "Api.Example.COM");
+    CHECK(ql > 0 && nbl_dns_parse_query(q, (size_t)ql, name, sizeof(name), &qt, &qe) == 0);
+    CHECK(!strcmp(name, "api.example.com") && qt == 1 && qe == (size_t)ql);
+    /* trailing EDNS record: ignored */
+    uint8_t qx[320];
+    memcpy(qx, q, (size_t)ql);
+    const uint8_t opt[] = {0, 0, 41, 0x10, 0, 0, 0, 0, 0, 0, 0};
+    memcpy(qx + ql, opt, sizeof(opt));
+    qx[11] = 1;
+    CHECK(nbl_dns_parse_query(qx, (size_t)ql + sizeof(opt), name, sizeof(name), &qt, &qe) == 0 && qe == (size_t)ql);
+    /* responses, other opcodes, two questions, truncated, compressed name, class CH: not queries */
+    uint8_t t[320];
+    memcpy(t, q, (size_t)ql);
+    t[2] |= 0x80;
+    CHECK(nbl_dns_parse_query(t, (size_t)ql, name, sizeof(name), &qt, &qe) < 0);
+    memcpy(t, q, (size_t)ql);
+    t[2] |= 0x28;
+    CHECK(nbl_dns_parse_query(t, (size_t)ql, name, sizeof(name), &qt, &qe) < 0);
+    memcpy(t, q, (size_t)ql);
+    t[5] = 2;
+    CHECK(nbl_dns_parse_query(t, (size_t)ql, name, sizeof(name), &qt, &qe) < 0);
+    for (int k = 0; k < ql; k++) {
+        CHECK(nbl_dns_parse_query(q, (size_t)k, name, sizeof(name), &qt, &qe) < 0);
+    }
+    memcpy(t, q, (size_t)ql);
+    t[12] = 0xc0;
+    CHECK(nbl_dns_parse_query(t, (size_t)ql, name, sizeof(name), &qt, &qe) < 0);
+    memcpy(t, q, (size_t)ql);
+    t[ql - 1] = 3;
+    CHECK(nbl_dns_parse_query(t, (size_t)ql, name, sizeof(name), &qt, &qe) < 0);
+    CHECK(nbl_dns_parse_query(q, (size_t)ql, name, 8, &qt, &qe) < 0); /* name does not fit */
+    /* the reply: our own answer parser reads it back */
+    uint32_t ips[3] = {ip("203.0.113.1"), ip("203.0.113.2"), ip("203.0.113.3")}, got[4];
+    int n = 0;
+    CHECK(nbl_dns_parse_query(q, (size_t)ql, name, sizeof(name), &qt, &qe) == 0);
+    int rl = nbl_dns_reply(r, sizeof(r), q, qe, 0, ips, 3, 60);
+    CHECK(rl == ql + 3 * 16);
+    CHECK(nbl_dns_answer_all(r, (size_t)rl, q, (size_t)ql, got, 4, &n) == NBL_DNS_ANS_A && n == 3 && got[2] == ips[2]);
+    CHECK(r[0] == 0x12 && r[1] == 0x34 && (r[2] & 0x80) && (r[2] & 1) && (r[3] & 0x0f) == 0 && r[7] == 3);
+    CHECK(r[ql + 6] == 0 && r[ql + 9] == 60);
+    rl = nbl_dns_reply(r, sizeof(r), q, qe, 5, NULL, 0, 60);
+    CHECK(rl == ql && (r[3] & 0x0f) == 5 && r[7] == 0);
+    CHECK(nbl_dns_answer_all(r, (size_t)rl, q, (size_t)ql, got, 4, &n) == NBL_DNS_ANS_FAIL);
+    rl = nbl_dns_reply(r, sizeof(r), q, qe, 0, NULL, 0, 60);
+    CHECK(nbl_dns_answer_all(r, (size_t)rl, q, (size_t)ql, got, 4, &n) == NBL_DNS_ANS_NONE);
+    CHECK(nbl_dns_reply(r, (size_t)ql + 31, q, qe, 0, ips, 2, 60) < 0); /* does not fit */
+    CHECK(nbl_dns_reply(r, (size_t)ql + 32, q, qe, 0, ips, 2, 60) == ql + 32);
+    /* matching on the routing peer: "*.x" covers x too */
+    CHECK(nbl_dns_fwd_match("*.example.com", "example.com") >= 0);
+    CHECK(nbl_dns_fwd_match("*.example.com", "a.b.example.com") >= 0);
+    CHECK(nbl_dns_fwd_match("*.example.com", "badexample.com") < 0);
+    CHECK(nbl_dns_fwd_match("api.example.com", "api.example.com") >= 0);
+    CHECK(nbl_dns_fwd_match("api.example.com", "x.api.example.com") < 0);
+    CHECK(nbl_dns_fwd_match("*.", "a") < 0);
+}
+
+static void test_droutes(void)
+{
+    static buf_t map, msg;
+    const char *d1[] = {"*.Example.COM.", "api.example.org"};
+    const char *d2[] = {"bad domain"};
+    const char *many[NBL_NM_DROUTE_DOMAINS + 1];
+    for (int i = 0; i <= NBL_NM_DROUTE_DOMAINS; i++) {
+        many[i] = "x.example";
+    }
+    w_map_head(&map, 7, "100.64.0.1/16");
+    w_droute(&map, d1, 2, KEY_A, 100, "web", true);
+    w_droute(&map, d1, 2, KEY_B, 50, "web", false);   /* second routing peer: same group */
+    w_droute(&map, d1, 1, KEY_A, 0, "web", false);    /* other domains: other group */
+    w_droute(&map, d2, 1, KEY_A, 0, "bad", false);    /* not a domain name: not used */
+    w_droute(&map, many, NBL_NM_DROUTE_DOMAINS + 1, KEY_A, 0, "many", false); /* too many domains */
+    w_droute(&map, d1, 0, KEY_A, 0, "none", false);   /* no domain at all */
+    w_droute(&map, d1, 2, KEY_OWN, 0, "mine", false); /* served by this device: not a client route */
+    w_sync(&msg, &map);
+    CHECK(decode(&msg, 8) == 0);
+    CHECK(g_nm.n_droutes == 3 && g_nm.droutes_truncated == 2 && g_nm.croutes_unsupported == 1);
+    CHECK(g_nm.routes_mine == 1 && g_nm.routes_unsupported == 0 && g_nm.n_croutes == 0);
+    /* the own one is served: the forwarder answers for its domains */
+    CHECK(g_nm.n_sdroutes == 1 && g_nm.sdroutes[0].n_dom == 2 && g_nm.n_routes == 0);
+    const nbl_nm_droute_t *r0 = &g_nm.droutes[0], *r1 = &g_nm.droutes[1], *r2 = &g_nm.droutes[2];
+    CHECK(r0->n_dom == 2 && !strcmp(g_nm.droute_pool + r0->off, "*.example.com"));
+    CHECK(!strcmp(g_nm.droute_pool + r0->off + strlen("*.example.com") + 1, "api.example.org"));
+    CHECK(r0->keep && !r1->keep && r0->metric == 100 && r1->metric == 50 && !strcmp(r1->peer, KEY_B));
+    CHECK(r0->group == r1->group && r0->group != r2->group && r2->n_dom == 1);
+    CHECK(g_nm.dns_fwd_port == 5353 && !g_nm.droute_via_peer); /* nothing sent: the defaults */
+    /* the forwarder port and the account setting */
+    w_map_head(&map, 8, "100.64.0.1/16");
+    buf_t pc = {.n = 0}, dc = {.n = 0};
+    w_str(&pc, 1, "100.64.0.1/16");
+    w_int(&pc, 5, 1);
+    w_int(&dc, 1, 1);
+    w_int(&dc, 4, 22054);
+    map.n = 0;
+    w_int(&map, 1, 8);
+    w_msg(&map, 2, &pc);
+    w_msg(&map, 6, &dc);
+    w_droute(&map, d1, 1, KEY_A, 0, "web", false);
+    w_sync(&msg, &map);
+    CHECK(decode(&msg, 8) == 0 && g_nm.dns_fwd_port == 22054 && g_nm.droute_via_peer && g_nm.n_droutes == 1);
+    /* a full pool */
+    char longd[120];
+    memset(longd, 'a', 60);
+    strcpy(longd + 60, ".example");
+    const char *big[NBL_NM_DROUTE_DOMAINS];
+    for (int i = 0; i < NBL_NM_DROUTE_DOMAINS; i++) {
+        big[i] = longd;
+    }
+    w_map_head(&map, 9, "100.64.0.1/16");
+    for (int i = 0; i < NBL_NM_MAX_DROUTES; i++) {
+        w_droute(&map, big, 2, KEY_A, 0, "big", false);
+    }
+    w_sync(&msg, &map);
+    CHECK(decode(&msg, 8) == 0 && g_nm.droute_pool_len <= sizeof(g_nm.droute_pool));
+    CHECK(g_nm.n_droutes + g_nm.droutes_truncated == NBL_NM_MAX_DROUTES && g_nm.droutes_truncated > 0);
+    for (int i = 0; i < g_nm.n_droutes; i++) {
+        CHECK(!strcmp(g_nm.droute_pool + g_nm.droutes[i].off, longd));
+    }
+
+    /* matching names (normalised) against route domains */
+    CHECK(nbl_dns_droute_match("*.example.com", "www.example.com") >= 0);
+    CHECK(nbl_dns_droute_match("*.example.com", "a.b.example.com") >= 0);
+    CHECK(nbl_dns_droute_match("*.example.com", "example.com") < 0);      /* not the apex */
+    CHECK(nbl_dns_droute_match("*.example.com", "badexample.com") < 0);
+    CHECK(nbl_dns_droute_match("*.example.com", "xexample.com") < 0);
+    CHECK(nbl_dns_droute_match("example.com", "example.com") >= 0);
+    CHECK(nbl_dns_droute_match("example.com", "www.example.com") < 0);    /* exact only */
+    CHECK(nbl_dns_droute_match("example.com", "example.co") < 0);
+    CHECK(nbl_dns_droute_match("www.example.com", "www.example.com") >
+          nbl_dns_droute_match("*.example.com", "www.example.com"));      /* exact beats a wildcard */
+    CHECK(nbl_dns_droute_match("*.a.example.com", "x.a.example.com") >
+          nbl_dns_droute_match("*.example.com", "x.a.example.com"));      /* longer wildcard wins */
+    CHECK(nbl_dns_droute_match("*.", "x") < 0 && nbl_dns_droute_match("*.", ".") < 0);
 }
 
 static void test_croutes(void)
@@ -1038,6 +1256,26 @@ static void test_dns_ns(void)
     a[2] = 0x81;
     a[ql] = 0x80; /* a reserved label type */
     CHECK(nbl_dns_answer(a, n, q, (size_t)ql, &got) == NBL_DNS_ANS_FAIL);
+    a[ql] = 0xc0;
+
+    /* all addresses: CNAME, A, the same A again, another A */
+    const uint8_t arec2[] = {0xc0, 28, 0, 1, 0, 1, 0, 0, 0, 60, 0, 4, 10, 1, 2, 4};
+    memcpy(a + n, arec, sizeof(arec));
+    n += sizeof(arec);
+    memcpy(a + n, arec2, sizeof(arec2));
+    n += sizeof(arec2);
+    a[7] = 4;
+    uint32_t all[4];
+    int na = -1;
+    CHECK(nbl_dns_answer_all(a, n, q, (size_t)ql, all, 4, &na) == NBL_DNS_ANS_A && na == 2);
+    CHECK(all[0] == ip("10.1.2.3") && all[1] == ip("10.1.2.4"));
+    CHECK(nbl_dns_answer_all(a, n, q, (size_t)ql, all, 1, &na) == NBL_DNS_ANS_A && na == 1); /* cap */
+    for (size_t cut = 0; cut < n; cut++) {
+        nbl_dns_ans_t r = nbl_dns_answer_all(a, cut, q, (size_t)ql, all, 4, &na);
+        CHECK(r != NBL_DNS_ANS_A || (na >= 1 && na <= 2 && all[0] == ip("10.1.2.3")));
+    }
+    a[3] = 0x83;
+    CHECK(nbl_dns_answer_all(a, n, q, (size_t)ql, all, 4, &na) == NBL_DNS_ANS_NONE && na == 0);
 }
 
 int main(void)
@@ -1052,6 +1290,9 @@ int main(void)
     test_config();
     test_routes();
     test_croutes();
+    test_droutes();
+    test_sdroutes();
+    test_fwd_dns();
     test_dns();
     test_dns_ns();
     printf("test_rules: %d checks, %d failures\n", checks, fails);

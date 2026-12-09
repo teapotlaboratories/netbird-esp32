@@ -6,4 +6,7 @@
 #if CONFIG_NBL_DNS
 void nbl_dns_init(void);
 void nbl_dns_publish(const nbl_netmap_t *nm);
+/** NetBird's own server names (management, signal, relays, STUN): never resolved through a
+ *  domain route. */
+void nbl_dns_set_servers(const char *const *names, int n);
 #endif

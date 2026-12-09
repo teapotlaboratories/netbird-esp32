@@ -32,10 +32,13 @@ typedef struct {
     uint16_t p1;
     uint8_t action; /* NBL_ACL_ACCEPT (0, the zero-initialised default) or NBL_ACL_DROP;
                        any other value counts as DROP */
+    uint32_t dset;  /* route rules only: 0, or the destination must be in this address set
+                       (a domain route: the addresses its DNS forwarder resolved) */
 } nbl_acl_rule_t;
 
 /** true = the packet may pass: no DROP rule matches and at least one ACCEPT rule matches.
- *  rules == NULL or n == 0 -> nothing passes. */
+ *  rules == NULL or n == 0 -> nothing passes. A rule with an address set (dset) never matches
+ *  here: see nbl_acl_check_ex(). */
 bool nbl_acl_match(const nbl_acl_rule_t *rules, size_t n, uint32_t src, uint32_t dst, uint8_t proto,
                    bool has_port, uint16_t dport);
 
@@ -43,7 +46,14 @@ bool nbl_acl_match(const nbl_acl_rule_t *rules, size_t n, uint32_t src, uint32_t
 typedef struct {
     uint32_t net;  /* network byte order, host bits zero */
     uint32_t mask; /* 0 = every address (exit node) */
+    uint32_t dset; /* not 0: a domain route, the addresses of this set instead of net/mask */
 } nbl_acl_net_t;
+
+/** An address in an address set (domain routes of a routing peer). */
+typedef struct {
+    uint32_t ip;  /* network byte order */
+    uint32_t set;
+} nbl_acl_dip_t;
 
 /** What nbl_acl_check_ex() lets in. */
 typedef struct {
@@ -53,6 +63,10 @@ typedef struct {
     size_t rn;
     const nbl_acl_net_t *nets;         /* networks we route; nn == 0: nothing is forwarded */
     size_t nn;
+    const nbl_acl_dip_t *dips;         /* the address sets of domain routes */
+    size_t dn;
+    uint16_t open_udp;                 /* not 0: UDP to this port of our address always passes
+                                          (the DNS forwarder of domain routes) */
 } nbl_acl_policy_t;
 
 /** Packet bytes read by nbl_acl_track()/nbl_acl_check(): IPv4 header with options plus a

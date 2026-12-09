@@ -97,3 +97,32 @@ To test:
 - [ ] A routing peer on another network behind NAT (all test peers ran on the test VM).
 - [ ] A run of several hours with traffic through a route.
 - [ ] More than 3 routing peers, and the 16-network limit, on hardware.
+
+## Domain routes of other peers (`CONFIG_NBL_DOMAIN_ROUTES`)
+
+Tested on the test server: an exact domain and a wildcard (subdomains, not the apex); the test
+server's own name inside a wildcard stays off the route; a second routing peer with a lower
+metric takes over with the addresses; failover after the routing peer was stopped (lookups fail
+for 8 s, work again after about 30 s); the account setting off and on.
+
+To test:
+- [ ] `keep_route` off with a domain whose addresses change (old addresses must go).
+- [ ] More addresses than `CONFIG_NBL_MAX_DOMAIN_ROUTE_IPS` (the oldest must make room).
+- [ ] A domain route on the production account, with a routing peer on another network.
+- [ ] Forwarder port 5353 (an account with a peer older than 0.59.0).
+- [ ] The option off on hardware.
+
+## Serving domain routes (`CONFIG_NBL_ROUTING`)
+
+Tested on the test server with an official client: lookup through the device's forwarder, ping
+and TCP through the device (masquerade); traffic to an address the forwarder has not handed out
+(after a restart) is dropped until the client resolves again; REFUSED outside the domains, the
+apex of a wildcard answered, NXDOMAIN passed on, a route with two domains; access control groups
+without a policy drop everything, a TCP/53 policy lets only TCP/53 through.
+
+To test:
+- [ ] Without masquerade (a LAN with a route back to the NetBird network).
+- [ ] More addresses than `CONFIG_NBL_MAX_FWD_DOMAIN_IPS` (the oldest must stop forwarding).
+- [ ] Two routing peers for the same domains (the device and an official client), failover.
+- [ ] Forwarder port 5353 (an account with a peer older than 0.59.0).
+- [ ] The production account, and the ESP32-C6.

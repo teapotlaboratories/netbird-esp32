@@ -13,7 +13,9 @@
 //
 // Routes of other peers (CONFIG_NBL_CLIENT_ROUTES): the device's own traffic for an IPv4 network
 // that another peer routes goes through the tunnel to that routing peer (one per network, chosen
-// as the official client does). Not used: exit nodes of other peers, domain routes.
+// as the official client does). Domain routes (CONFIG_NBL_DOMAIN_ROUTES): names in a route's
+// domains are asked from the routing peer's DNS forwarder, and the addresses of the answer go
+// through that peer. Not used: exit nodes of other peers.
 //
 // Not included: TURN, SSH, Rosenpass, starting lazy connections of our own, IPv6, SSO login (setup
 // keys only).
@@ -24,6 +26,8 @@
 // Routing peer (CONFIG_NBL_ROUTING, off by default): the device forwards traffic from other peers
 // to the IPv4 network routes management assigns to it, including 0.0.0.0/0 (exit node), filtered
 // by the route access policies and NATed to the device's own address if the route masquerades.
+// Domain routes assigned to it: a DNS forwarder on the NetBird address answers the other peers
+// for the route's domains, and only the addresses it handed out are forwarded.
 //
 // Relay: the home relay is the first of management's rels:// URLs to accept a connection. Of two
 // peers on different relay servers, the one with the lower public key connects to the other's
@@ -92,7 +96,11 @@ typedef struct {
     uint32_t acl_pass, acl_drop; /* inbound packets passed/dropped by the firewall */
     int routes;            /* routing peer: IPv4 networks forwarded for other peers */
     int route_rules;       /* routing peer: route firewall entries in effect */
+    int domain_routes_served; /* routing peer: domain routes served (DNS forwarder, CONFIG_NBL_ROUTING) */
+    int domain_route_fwd_ips; /* routing peer: addresses its DNS forwarder handed out, forwarded to */
     int client_routes;     /* networks sent through other peers' routes now (CONFIG_NBL_CLIENT_ROUTES) */
+    int domain_routes;     /* domain routes of other peers in use (CONFIG_NBL_DOMAIN_ROUTES) */
+    int domain_route_ips;  /* addresses from their DNS answers sent through their routing peers */
     uint32_t fwd_pass;     /* of acl_pass: packets forwarded to a routed network */
     int dns_names;         /* NetBird names known (CONFIG_NBL_DNS), see nbl_dns_lookup() */
 } nbl_status_t;

@@ -76,6 +76,13 @@ void nbl_acl_enforce(bool on);
  *  so that it leaves with the device's own address. nn == 0 turns forwarding off. Needs lwIP
  *  forwarding (CONFIG_LWIP_IP_FORWARD) and, for masquerade, CONFIG_LWIP_IPV4_NAPT; without them
  *  only nn == 0 is accepted. Call after nbl_wg_set_ip(). On error the previous state stays. */
+/** Domain routes served (CONFIG_NBL_ROUTING): the addresses ip[0..n) of a DNS answer join the
+ *  address sets sets[0..ns), so traffic to them may be forwarded. Blocks until done. */
+esp_err_t nbl_wg_fwd_add(const uint32_t *sets, int ns, const uint32_t *ip, int n);
+/** The DNS forwarder's UDP port on our address, open to every peer (0: closed). */
+esp_err_t nbl_wg_fwd_port(uint16_t port);
+/** Addresses in the address sets. */
+int nbl_wg_fwd_count(void);
 esp_err_t nbl_route_set(const nbl_acl_net_t *nets, size_t nn, const nbl_acl_rule_t *rules, size_t n,
                         bool masquerade);
 
@@ -89,6 +96,26 @@ typedef struct {
  *  tunnel, to that peer; replies from them are accepted from that peer only. n == 0 turns this
  *  off. Without CONFIG_NBL_CLIENT_ROUTES only n == 0 is accepted. */
 esp_err_t nbl_wg_set_croutes(const nbl_wg_croute_t *r, size_t n);
+
+/* Domain routes (CONFIG_NBL_DOMAIN_ROUTES): each route (group) has one routing peer at a time; the
+ * addresses its domains resolved to are sent through that peer, like a /32 network route. */
+#define NBL_WG_DGROUPS 8
+typedef struct {
+    uint32_t group; /* nbl_nm_droute_t.group */
+    int slot;       /* WireGuard slot of its routing peer */
+} nbl_wg_dgroup_t;
+/** Replaces the domain routes and their routing peers; addresses of routes no longer listed are
+ *  dropped. */
+esp_err_t nbl_wg_set_dgroups(const nbl_wg_dgroup_t *g, size_t n);
+/** Adds the addresses ip[0..n) of a DNS answer for the name with hash name, routed by group.
+ *  Without keep the name's earlier addresses that are not in the answer are dropped. When the
+ *  table is full the least recently resolved address makes room. false if the group has no
+ *  routing peer (nothing added). Thread-safe; blocks until the lwIP thread has added them. */
+bool nbl_wg_droute_add(uint32_t group, uint32_t name, const uint32_t *ip, int n, bool keep);
+/** The overlay address of the group's routing peer, where its DNS forwarder listens. */
+bool nbl_wg_droute_peer(uint32_t group, uint32_t *peer_ip);
+/** Addresses in the table. */
+int nbl_wg_droute_count(void);
 /** lwIP name of the uplink interface ("st1") for SO_BINDTODEVICE, so that connections to the
  *  servers never follow these routes. false without CONFIG_NBL_CLIENT_ROUTES or an uplink. */
 bool nbl_wg_uplink_name(char *out, size_t cap);

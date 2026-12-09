@@ -179,8 +179,10 @@ static char lc(uint8_t c)
     return (char)(c >= 'A' && c <= 'Z' ? c - 'A' + 'a' : c);
 }
 
-nbl_dns_ans_t nbl_dns_answer(const uint8_t *b, size_t len, const uint8_t *q, size_t qlen, uint32_t *ip4)
+nbl_dns_ans_t nbl_dns_answer_all(const uint8_t *b, size_t len, const uint8_t *q, size_t qlen, uint32_t *ip4,
+                                 int cap, int *n)
 {
+    *n = 0;
     if (len < 12 || qlen < 12 || b[0] != q[0] || b[1] != q[1] || !(b[2] & 0x80) || (b[2] & 0x78)) {
         return NBL_DNS_ANS_FAIL; /* other ID, not a response, or not a standard query */
     }
@@ -208,19 +210,110 @@ nbl_dns_ans_t nbl_dns_answer(const uint8_t *b, size_t len, const uint8_t *q, siz
     unsigned an = (unsigned)b[6] << 8 | b[7];
     for (unsigned i = 0; i < an; i++) {
         if (!skip_name(b, len, &o) || o + 10 > len) {
-            return NBL_DNS_ANS_FAIL;
+            return *n ? NBL_DNS_ANS_A : NBL_DNS_ANS_FAIL;
         }
         unsigned type = (unsigned)b[o] << 8 | b[o + 1], cls = (unsigned)b[o + 2] << 8 | b[o + 3];
         size_t rdl = (size_t)b[o + 8] << 8 | b[o + 9];
         o += 10;
         if (o + rdl > len) {
-            return NBL_DNS_ANS_FAIL;
+            return *n ? NBL_DNS_ANS_A : NBL_DNS_ANS_FAIL;
         }
         if (type == 1 && cls == 1 && rdl == 4) {
-            memcpy(ip4, b + o, 4);
-            return NBL_DNS_ANS_A;
+            uint32_t a4;
+            memcpy(&a4, b + o, 4);
+            bool dup = false;
+            for (int k = 0; k < *n && !dup; k++) {
+                dup = ip4[k] == a4;
+            }
+            if (!dup && *n < cap) {
+                ip4[(*n)++] = a4;
+            }
         }
-        o += rdl; /* CNAME and others: the A record follows */
+        o += rdl; /* CNAME and others: the A records follow */
     }
-    return NBL_DNS_ANS_NONE;
+    return *n ? NBL_DNS_ANS_A : NBL_DNS_ANS_NONE;
+}
+
+nbl_dns_ans_t nbl_dns_answer(const uint8_t *b, size_t len, const uint8_t *q, size_t qlen, uint32_t *ip4)
+{
+    int n;
+    return nbl_dns_answer_all(b, len, q, qlen, ip4, 1, &n);
+}
+
+int nbl_dns_droute_match(const char *pattern, const char *name)
+{
+    size_t pl = strlen(pattern), nl = strlen(name);
+    if (pl > 2 && pattern[0] == '*' && pattern[1] == '.') {
+        /* subdomains only, as the official client's DNS route handler (not the apex) */
+        return nl > pl - 1 && in_domain(name, nl, pattern + 2, pl - 2) ? (int)(pl - 2) : -1;
+    }
+    return pl == nl && !memcmp(pattern, name, nl) ? (int)nl + NBL_DNS_NAME_CAP : -1;
+}
+
+int nbl_dns_fwd_match(const char *pattern, const char *name)
+{
+    size_t pl = strlen(pattern), nl = strlen(name);
+    if (pl > 2 && pattern[0] == '*' && pattern[1] == '.') {
+        /* the routing peer's forwarder: the domain itself and its subdomains */
+        return in_domain(name, nl, pattern + 2, pl - 2) ? (int)(pl - 2) : -1;
+    }
+    return pl == nl && !memcmp(pattern, name, nl) ? (int)nl + NBL_DNS_NAME_CAP : -1;
+}
+
+int nbl_dns_parse_query(const uint8_t *b, size_t len, char *name, size_t cap, uint16_t *qtype, size_t *qend)
+{
+    /* a standard query (QR 0, opcode 0) with exactly one question; further sections (EDNS) ignored */
+    if (len < 12 || (b[2] & 0x80) || (b[2] & 0x78) || b[4] != 0 || b[5] != 1 || cap == 0) {
+        return -1;
+    }
+    size_t o = 12, n = 0;
+    for (;;) {
+        if (o >= len) {
+            return -1;
+        }
+        uint8_t l = b[o++];
+        if (l == 0) {
+            break;
+        }
+        if (l > 63 || o + l > len || n + l + 1 >= cap) {
+            return -1; /* compression is not allowed in a question */
+        }
+        if (n) {
+            name[n++] = '.';
+        }
+        for (uint8_t i = 0; i < l; i++) {
+            name[n++] = lc(b[o + i]);
+        }
+        o += l;
+    }
+    name[n] = 0;
+    if (o + 4 > len || b[o + 2] != 0 || b[o + 3] != 1) {
+        return -1; /* class IN only */
+    }
+    *qtype = (uint16_t)(b[o] << 8 | b[o + 1]);
+    *qend = o + 4;
+    return 0;
+}
+
+int nbl_dns_reply(uint8_t *out, size_t cap, const uint8_t *q, size_t qend, unsigned rcode, const uint32_t *ip4,
+                  int n, uint32_t ttl)
+{
+    if (qend < 12 || cap < qend || n < 0 || (size_t)n * 16 > cap - qend || n > 0xff) {
+        return -1;
+    }
+    memcpy(out, q, qend);
+    out[2] = (uint8_t)(0x80 | (q[2] & 0x01)); /* QR, opcode 0, RD as asked */
+    out[3] = (uint8_t)(0x80 | (rcode & 0x0f)); /* RA */
+    out[6] = 0;
+    out[7] = (uint8_t)n;
+    memset(out + 8, 0, 4); /* no authority or additional records */
+    size_t o = qend;
+    for (int i = 0; i < n; i++) {
+        const uint8_t rr[] = {0xc0, 12, 0, 1, 0, 1, (uint8_t)(ttl >> 24), (uint8_t)(ttl >> 16),
+                              (uint8_t)(ttl >> 8), (uint8_t)ttl, 0, 4};
+        memcpy(out + o, rr, sizeof(rr));
+        memcpy(out + o + sizeof(rr), &ip4[i], 4);
+        o += 16;
+    }
+    return (int)o;
 }

@@ -51,6 +51,10 @@ bool nbl_pb_decode_str(pb_istream_t *s, const pb_field_t *f, void **arg);
 #define NBL_NM_MAX_SOURCES 4         /* IPv4 source prefixes per firewall rule (the server sends 1) */
 #define NBL_NM_MAX_ROUTES 8          /* IPv4 routes served by this device */
 #define NBL_NM_MAX_CROUTES 16        /* routes of other peers kept (one per routing peer and network) */
+#define NBL_NM_MAX_DROUTES 8         /* domain routes of other peers kept */
+#define NBL_NM_MAX_SDROUTES 4        /* domain routes served by this device */
+#define NBL_NM_DROUTE_DOMAINS 8      /* domains per domain route */
+#define NBL_NM_DROUTE_POOL 768       /* bytes for the domains of all domain routes */
 #define NBL_NM_DNS_ZONES 4           /* zones whose domain is kept as a search domain */
 #define NBL_NM_DNS_NAME_CAP NBL_DNS_NAME_CAP
 
@@ -74,6 +78,20 @@ typedef struct {
     int64_t metric;
     char peer[NBL_NM_KEY_CAP]; /* the routing peer's key */
 } nbl_nm_croute_t;
+
+/* A domain route served by another peer: its domains are NUL-terminated names in the map's
+ * droute_pool, lower case, without a final dot; "*.example.com" stands for the subdomains. */
+typedef struct {
+    uint16_t off;    /* first domain in droute_pool */
+    uint8_t n_dom;
+    bool keep;       /* keepRoute: addresses stay when the domain no longer resolves to them */
+    bool masquerade; /* served routes: NAT the forwarded traffic */
+    uint32_t group;  /* other peers' routes: nbl_cr_hash() of the NetID and the domains, as the
+                        official client groups them. Served routes: the address set of the
+                        domains (nbl_nm_dom_set()), which their route firewall rules name */
+    int64_t metric;
+    char peer[NBL_NM_KEY_CAP];
+} nbl_nm_droute_t;
 
 typedef struct {
     /* Set by the caller, kept by nbl_netmap_decode(): */
@@ -124,17 +142,28 @@ typedef struct {
     int n_routes;           /* entries in routes[] */
     int routes_total;       /* routes in the map, also those served by other peers */
     int routes_mine;        /* of those, served by this device */
-    int routes_unsupported; /* of routes_mine: IPv6, domain routes or unparsable: not served */
-    int routes_truncated;   /* of routes_mine: over NBL_NM_MAX_ROUTES, not served */
+    int routes_unsupported; /* of routes_mine: IPv6 or unparsable: not served */
+    int routes_truncated;   /* of routes_mine: over NBL_NM_MAX_ROUTES or NBL_NM_MAX_SDROUTES */
+    /* Domain routes this device serves (DNS forwarder; domains in droute_pool): */
+    nbl_nm_droute_t sdroutes[NBL_NM_MAX_SDROUTES];
+    int n_sdroutes;
     /* Routes served by other peers (routes_total - routes_mine), IPv4 network routes: */
     nbl_nm_croute_t croutes[NBL_NM_MAX_CROUTES];
     int n_croutes;
-    int croutes_unsupported; /* IPv6, domain routes or unparsable: not used */
+    int croutes_unsupported; /* IPv6 or unparsable: not used */
     int croutes_truncated;   /* over NBL_NM_MAX_CROUTES: not used */
+    /* Domain routes served by other peers: */
+    nbl_nm_droute_t droutes[NBL_NM_MAX_DROUTES];
+    int n_droutes;
+    int droutes_truncated;   /* over NBL_NM_MAX_DROUTES or the pool, or a domain dropped: not used */
+    char droute_pool[NBL_NM_DROUTE_POOL];
+    size_t droute_pool_len;
+    bool droute_via_peer;    /* PeerConfig.RoutingPeerDnsResolutionEnabled */
     /* Route firewall rules (forwarded traffic), with the same fail-closed rules as above: */
     int n_route_rules;      /* entries in route_rules[] */
     int rfw_total;
-    int rfw_skipped;        /* not applicable: domain routes, IPv6 destination or sources only */
+    int rfw_skipped;        /* not applicable: IPv6 destination or sources only, a domain rule
+                               without domains */
     int rfw_malformed;
     int rfw_truncated;
     bool route_deny_lost;   /* a route DROP rule was unreadable or did not fit: n_route_rules is 0 */
@@ -142,6 +171,7 @@ typedef struct {
     /* DNSConfig: */
     bool has_dns;           /* the map carried a DNSConfig */
     bool dns_enabled;       /* ServiceEnable: DNS is managed for this peer (otherwise no records) */
+    uint16_t dns_fwd_port;  /* routing peers' DNS forwarder (domain routes): ForwarderPort, or 5353 */
     char dns_search[NBL_NM_DNS_ZONES][NBL_NM_DNS_NAME_CAP]; /* domains of zones with search on */
     int n_dns_search;
     int dns_zones;          /* zones in the map */
@@ -162,6 +192,11 @@ typedef struct {
 /** Decodes a SyncResponse. Set peers/max_peers, rules/max_rules and own_key first; all other
  *  fields are reset. Returns 0, or -1 if the message is not valid protobuf (then nothing of it
  *  may be used). */
+/** The address set of a domain route: the same for any order of the same normalised domains
+ *  (accumulate nbl_nm_dom_set_add() from 0 over the domains, then nbl_nm_dom_set_end()). */
+uint32_t nbl_nm_dom_set_add(uint32_t acc, const char *domain, size_t len);
+uint32_t nbl_nm_dom_set_end(uint32_t acc);
+
 int nbl_netmap_decode(const uint8_t *buf, size_t len, nbl_netmap_t *nm);
 
 /** Strict IPv4 parser for "a.b.c.d" and "a.b.c.d/n": decimal octets 0..255 without leading

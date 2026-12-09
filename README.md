@@ -40,6 +40,7 @@ the Apache-2.0 license in case it is useful to you too.
 | Protobuf | nanopb with only the fields used | field numbers identical to upstream |
 | DNS | A records of the network map's zones, lwIP resolve hook (`CONFIG_NBL_DNS`) | `getaddrinfo("cinnabar")` on the device finds NetBird peers and dashboard records |
 | Routes | other peers' IPv4 network routes, lwIP route hook (`CONFIG_NBL_CLIENT_ROUTES`) | the device reaches a LAN behind another routing peer |
+| Domain routes | the routing peer's DNS forwarder, lwIP resolve and route hooks (`CONFIG_NBL_DOMAIN_ROUTES`) | `api.example.com` from the device goes through the routing peer of a route for `*.example.com` |
 
 Once connected, the device has a normal lwIP interface with its NetBird address. Sockets,
 `esp_http_server`, MQTT clients and everything else work over it unchanged.
@@ -65,8 +66,9 @@ relay connection drops.
   resolve on the device and match-domain nameserver groups are used (see
   [NetBird names](#netbird-names)), but the device answers no DNS queries from other peers. Lazy connections only in the passive role:
   a peer that goes idle (`GO_IDLE`) is reconnected when either side has traffic. The device uses
-  other peers' IPv4 network routes (see [Routes of other peers](#routes-of-other-peers)) but not
-  their exit nodes or domain routes; it can *serve* IPv4 routes itself, see
+  other peers' IPv4 network routes and domain routes (see [Routes of other
+  peers](#routes-of-other-peers)) but not their exit nodes; it can *serve* IPv4 network and
+  domain routes itself, see
   [Routing peer and exit node](#routing-peer-and-exit-node).
 - Setup-key login only (no SSO / device flow).
 - Inbound filtering only; outbound traffic is not filtered.
@@ -187,13 +189,15 @@ count and relay/firewall counters; `nbl_forget()` erases the stored identity.
 ## Routing peer and exit node
 
 With `CONFIG_NBL_ROUTING=y` (off by default) the device can be the routing peer of a NetBird
-network route or an exit node: other peers reach the device's LAN, or the internet, through it.
+network route, a domain route or an exit node: other peers reach the device's LAN, some
+domains, or the internet, through it.
 
 1. Build with `CONFIG_NBL_ROUTING=y`. This selects `CONFIG_LWIP_IP_FORWARD` and
    `CONFIG_LWIP_IPV4_NAPT`.
-2. In the NetBird dashboard, create a network route (for example `192.168.1.0/24`) or an exit
-   node (`0.0.0.0/0`) with the ESP32 as its routing peer. Leave *Masquerade* on unless the
-   routed network has a route back to the NetBird network through the device.
+2. In the NetBird dashboard, create a network route (for example `192.168.1.0/24`), a domain
+   route (for example `*.example.com`) or an exit node (`0.0.0.0/0`) with the ESP32 as its
+   routing peer. Leave *Masquerade* on unless the routed network has a route back to the
+   NetBird network through the device.
 3. Allow the traffic with an access control group policy on the route. A route without access
    control groups gets the server's default "allow all".
 
@@ -208,12 +212,25 @@ the device's own is passed to lwIP for forwarding only if all of these hold:
 With masquerade, lwIP NAPT (enabled on the NetBird interface) rewrites the source to the device's
 own address on the outgoing interface. Replies are translated back and sent into the tunnel.
 
+Domain routes work as on the official routing peer. The device runs a DNS forwarder on its
+NetBird address (UDP, the port the management server sends: 22054, or 5353 on older accounts),
+which other peers ask for the route's domains. It resolves the name with the device's own DNS
+servers and answers with the A records (TTL 60). Only these addresses join the route: traffic
+to an address the forwarder has not handed out is not forwarded, even inside the domains.
+`*.example.com` covers example.com itself as well. Names outside the domains get REFUSED, AAAA
+and other types an empty answer. The forwarder's port is open to every peer.
+
 Limits:
 
-- IPv4 network routes only. IPv6 routes, domain routes (`isDynamic`) and their rules are
-  skipped and logged.
-- At most 8 served routes and `CONFIG_NBL_MAX_ROUTE_RULES` (default 16) route ACL entries;
-  a route DROP rule that does not fit disables forwarding.
+- IPv4 only. IPv6 routes and IPv6 rules are skipped and logged.
+- At most 8 network routes, 4 domain routes and `CONFIG_NBL_MAX_ROUTE_RULES` (default 16)
+  route ACL entries; a route DROP rule that does not fit disables forwarding.
+- Domain routes: at most `CONFIG_NBL_MAX_FWD_DOMAIN_IPS` (64) addresses, the least recently
+  resolved one makes room. The forwarder answers over UDP only (the official clients ask over
+  UDP; the device's answers stay under 512 bytes), one query at a time, and needs the account
+  setting that lets routing peers resolve the domains (on by default). The addresses are
+  forgotten on a restart, until the peers ask again: the official client keeps its addresses,
+  so its traffic to them stops until the application resolves the name again.
 - Clients without a direct connection (`CONFIG_NBL_DIRECT`) go through the relay, whose single
   TLS connection all relayed peers share: throughput is that of the relay (~1.2 Mbit/s and
   ~50 ms on an ESP32-C6). This is fine for reaching a few LAN devices or light traffic, but
@@ -223,8 +240,8 @@ Limits:
 - lwIP forwarding is global: the device may also forward between its other interfaces.
 - The NAPT table holds `IP_NAPT_MAX` (512) entries, allocated (about 16 KB: 512 x 32 bytes) when the first
   masqueraded route arrives.
-- `nbl_status_t` reports `routes`, `route_rules` and `fwd_pass` (forwarded packets). The
-  example's `/status` page shows them.
+- `nbl_status_t` reports `routes`, `route_rules`, `fwd_pass` (forwarded packets),
+  `domain_routes_served` and `domain_route_fwd_ips`. The example's `/status` page shows them.
 
 ## Routes of other peers
 
@@ -249,7 +266,7 @@ tunnel to the routing peer.
   as on the official client.
 - Traffic the device forwards for others (`CONFIG_NBL_ROUTING`) does not follow these routes.
 
-Not used, and logged: exit nodes (0.0.0.0/0) of other peers, domain routes, IPv6 routes,
+Not used, and logged: exit nodes (0.0.0.0/0) of other peers, IPv6 routes,
 networks as wide as /7 or wider, special networks (loopback, link-local, multicast), networks
 that overlap the NetBird network, and networks the device serves itself. At most
 `CONFIG_NBL_MAX_CLIENT_ROUTES` (16) networks and 16 route entries per network map. The device
@@ -257,6 +274,35 @@ logs each network with its routing peer (`Route 10.1.2.0/24 via peer AbCdEfGh (m
 relayed)`), and `nbl_status_t.client_routes` counts them. ESP-IDF's IPv4 route hook is not a
 weak symbol, so the component links with `--wrap=ip4_route_src_hook`; turn the option off if
 your project wraps it too.
+
+### Domain routes
+
+With `CONFIG_NBL_DOMAIN_ROUTES` (default on, needs `CONFIG_NBL_DNS` and the lwIP resolve hook)
+the device also uses other peers' domain routes, as the official client does:
+
+- A name that matches a route's domains is asked from the routing peer's DNS forwarder, through
+  the tunnel, when the application resolves it (`getaddrinfo()`, `gethostbyname()`; not the raw
+  `dns_gethostbyname()` API, which SNTP uses). `*.example.com` covers the subdomains of
+  example.com, not example.com itself; an exact domain wins over a wildcard.
+- The addresses of the answer are then sent through that routing peer, like /32 network routes.
+  With `keep_route` they stay until the route is gone; without it each answer replaces the
+  name's earlier addresses. At most `CONFIG_NBL_MAX_DOMAIN_ROUTE_IPS` (32) addresses: the least
+  recently resolved one makes room.
+- No other DNS server is asked for these names: if the routing peer does not answer within 8 s,
+  or the name does not exist, the lookup fails, as on the official client.
+- The routing peer is chosen as for network routes. After a switch the addresses go to the new
+  peer, which forwards traffic only to addresses its own forwarder gave out for the route: an
+  application's next lookup of the name (every `getaddrinfo()` asks again) makes them work
+  there, as on the official client.
+- The names of the NetBird servers (management, signal, relays, STUN) are never sent to a
+  routing peer, even inside a route's domains.
+- Only with the account setting that lets routing peers resolve the domains (on by default).
+  Without it the official client resolves the domains itself every minute; netbird-lite does
+  not, and logs the routes as not used.
+
+The device logs each domain route with its routing peer (`Domain route *.example.com via peer
+AbCdEfGh ...`); `nbl_status_t.domain_routes` and `domain_route_ips` count the routes and the
+addresses in use.
 
 ## NetBird names
 

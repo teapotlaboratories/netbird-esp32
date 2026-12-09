@@ -160,7 +160,7 @@ if ! command -v "$CLANG" >/dev/null 2>&1; then
 fi
 
 echo "== building fuzz targets =="
-"$CLANG" "${CFLAGS[@]}" "${FUZZ_SAN[@]}" fuzz/fuzz_all.c "${PARSER_SRCS[@]}" -o "$OUT/fuzz_all"
+"$CLANG" "${CFLAGS[@]}" "${FUZZ_SAN[@]}" fuzz/fuzz_all.c "${PARSER_SRCS[@]}" "$SRC/nbl_dns.c" -o "$OUT/fuzz_all"
 "$CLANG" "${CFLAGS[@]}" "${FUZZ_SAN[@]}" fuzz/fuzz_h2p.c "${H2P_SRCS[@]}" -o "$OUT/fuzz_h2p"
 "$CLANG" "${CFLAGS[@]}" "${FUZZ_SAN[@]}" fuzz/fuzz_relay.c "${RELAY_SRCS[@]}" -o "$OUT/fuzz_relay"
 "$CLANG" "${CFLAGS[@]}" "${FUZZ_SAN[@]}" fuzz/fuzz_acl.c "$SRC/nbl_acl.c" -o "$OUT/fuzz_acl"

@@ -73,10 +73,23 @@ static bool parse(const uint8_t *b, size_t len, pkt_t *p)
     return true;
 }
 
-static bool rule_hit(const nbl_acl_rule_t *r, uint32_t src, uint32_t dst, uint8_t proto,
-                     bool has_port, uint16_t dport)
+static bool in_set(const nbl_acl_policy_t *pol, uint32_t set, uint32_t ip)
+{
+    for (size_t i = 0; pol && pol->dips && i < pol->dn; i++) {
+        if (pol->dips[i].ip == ip && pol->dips[i].set == set) {
+            return true;
+        }
+    }
+    return false;
+}
+
+static bool rule_hit(const nbl_acl_rule_t *r, const nbl_acl_policy_t *pol, uint32_t src, uint32_t dst,
+                     uint8_t proto, bool has_port, uint16_t dport)
 {
     if ((src & r->mask) != (r->src & r->mask) || (dst & r->dmask) != (r->dst & r->dmask)) {
+        return false;
+    }
+    if (r->dset && !in_set(pol, r->dset, dst)) {
         return false;
     }
     if (r->proto && r->proto != proto) {
@@ -90,15 +103,15 @@ static bool rule_hit(const nbl_acl_rule_t *r, uint32_t src, uint32_t dst, uint8_
     return true;
 }
 
-bool nbl_acl_match(const nbl_acl_rule_t *rules, size_t n, uint32_t src, uint32_t dst, uint8_t proto,
-                   bool has_port, uint16_t dport)
+static bool match(const nbl_acl_rule_t *rules, size_t n, const nbl_acl_policy_t *pol, uint32_t src,
+                  uint32_t dst, uint8_t proto, bool has_port, uint16_t dport)
 {
     if (!rules) {
         return false;
     }
     bool accept = false;
     for (size_t i = 0; i < n; i++) {
-        if (rule_hit(&rules[i], src, dst, proto, has_port, dport)) {
+        if (rule_hit(&rules[i], pol, src, dst, proto, has_port, dport)) {
             if (rules[i].action != NBL_ACL_ACCEPT) {
                 return false; /* DROP wins regardless of rule order */
             }
@@ -106,6 +119,12 @@ bool nbl_acl_match(const nbl_acl_rule_t *rules, size_t n, uint32_t src, uint32_t
         }
     }
     return accept;
+}
+
+bool nbl_acl_match(const nbl_acl_rule_t *rules, size_t n, uint32_t src, uint32_t dst, uint8_t proto,
+                   bool has_port, uint16_t dport)
+{
+    return match(rules, n, NULL, src, dst, proto, has_port, dport);
 }
 
 /* ---------------- Connection tracking ---------------- */
@@ -254,7 +273,8 @@ static bool forward_dst_ok(const nbl_acl_state_t *st, const nbl_acl_policy_t *po
         return false;
     }
     for (size_t i = 0; i < pol->nn; i++) {
-        if ((dst & pol->nets[i].mask) == pol->nets[i].net) {
+        if (pol->nets[i].dset ? in_set(pol, pol->nets[i].dset, dst)
+                              : (dst & pol->nets[i].mask) == pol->nets[i].net) {
             return true;
         }
     }
@@ -295,9 +315,10 @@ bool nbl_acl_check_ex(nbl_acl_state_t *st, const nbl_acl_policy_t *pol, const ui
     if (tcpudp && !p.l4) {
         pass = false; /* the ports cannot be checked (tiny first fragment, truncated packet) */
     } else if (local) {
-        pass = ct_reply(st, &p, now) || nbl_acl_match(pol->rules, pol->n, p.src, p.dst, p.proto, tcpudp, p.dport);
+        pass = ct_reply(st, &p, now) || (p.proto == P_UDP && pol->open_udp && p.dport == pol->open_udp) ||
+               match(pol->rules, pol->n, NULL, p.src, p.dst, p.proto, tcpudp, p.dport);
     } else {
-        pass = nbl_acl_match(pol->route_rules, pol->rn, p.src, p.dst, p.proto, tcpudp, p.dport);
+        pass = match(pol->route_rules, pol->rn, pol, p.src, p.dst, p.proto, tcpudp, p.dport);
     }
     if (p.more) {
         frag_note(st, &p, pass, now);

@@ -783,10 +783,10 @@ static void test_acl_forward(void)
     st.local_mask = m16;
 
     nbl_acl_rule_t local_all = {0};
-    nbl_acl_net_t lan_net = {lan, m24};
+    nbl_acl_net_t lan_net = {lan, m24, 0};
     /* route rule: peer -> 192.168.1.0/24, tcp/80 only */
     nbl_acl_rule_t lan_web = {.src = peer, .mask = m32, .dst = lan, .dmask = m24, .proto = 6, .p0 = 80, .p1 = 80};
-    nbl_acl_policy_t pol = {&local_all, 1, &lan_web, 1, &lan_net, 1};
+    nbl_acl_policy_t pol = {.rules = &local_all, .n = 1, .route_rules = &lan_web, .rn = 1, .nets = &lan_net, .nn = 1};
 
     n = mkpkt(b, peer, lanhost, 6, 40000, 80, T_SYN);
     CHECK(nbl_acl_check_ex(&st, &pol, b, n, 1));
@@ -798,21 +798,21 @@ static void test_acl_forward(void)
     n = mkpkt(b, peer, inet, 6, 40000, 80, T_SYN);
     CHECK(!nbl_acl_check_ex(&st, &pol, b, n, 1)); /* outside the routed network */
     /* local rules do not open forwarding, route rules do not open local access */
-    nbl_acl_policy_t only_local = {&local_all, 1, NULL, 0, &lan_net, 1};
+    nbl_acl_policy_t only_local = {.rules = &local_all, .n = 1, .route_rules = NULL, .rn = 0, .nets = &lan_net, .nn = 1};
     n = mkpkt(b, peer, lanhost, 6, 40000, 80, T_SYN);
     CHECK(!nbl_acl_check_ex(&st, &only_local, b, n, 1));
-    nbl_acl_policy_t only_route = {NULL, 0, &lan_web, 1, &lan_net, 1};
+    nbl_acl_policy_t only_route = {.rules = NULL, .n = 0, .route_rules = &lan_web, .rn = 1, .nets = &lan_net, .nn = 1};
     n = mkpkt(b, peer, me, 6, 40000, 80, T_SYN);
     CHECK(!nbl_acl_check_ex(&st, &only_route, b, n, 1));
     /* a route rule for the right network but no served network: nothing is forwarded */
-    nbl_acl_policy_t no_nets = {NULL, 0, &lan_web, 1, NULL, 0};
+    nbl_acl_policy_t no_nets = {.rules = NULL, .n = 0, .route_rules = &lan_web, .rn = 1, .nets = NULL, .nn = 0};
     n = mkpkt(b, peer, lanhost, 6, 40000, 80, T_SYN);
     CHECK(!nbl_acl_check_ex(&st, &no_nets, b, n, 1));
 
     /* exit node: 0.0.0.0/0 with the server's default permit (any source, any destination) */
-    nbl_acl_net_t def = {0, 0};
+    nbl_acl_net_t def = {0, 0, 0};
     nbl_acl_rule_t permit = {0};
-    nbl_acl_policy_t exitp = {NULL, 0, &permit, 1, &def, 1};
+    nbl_acl_policy_t exitp = {.rules = NULL, .n = 0, .route_rules = &permit, .rn = 1, .nets = &def, .nn = 1};
     n = mkpkt(b, peer, inet, 17, 5000, 53, 0);
     CHECK(nbl_acl_check_ex(&st, &exitp, b, n, 1));
     n = mkpkt(b, peer, inet, 1, 8, 7, 0);
@@ -835,9 +835,49 @@ static void test_acl_forward(void)
     CHECK(!nbl_acl_check_ex(&st, &exitp, b, n, 1));
     /* route DROP wins over the permit */
     nbl_acl_rule_t two[2] = {permit, {.dst = lan, .dmask = m24, .action = NBL_ACL_DROP}};
-    nbl_acl_policy_t exitd = {NULL, 0, two, 2, &def, 1};
+    nbl_acl_policy_t exitd = {.rules = NULL, .n = 0, .route_rules = two, .rn = 2, .nets = &def, .nn = 1};
     n = mkpkt(b, peer, lanhost, 6, 40000, 80, T_SYN);
     CHECK(!nbl_acl_check_ex(&st, &exitd, b, n, 1));
+
+    /* domain routes: only addresses in the route's set, only by rules naming that set */
+    {
+        uint32_t d1 = ip4(203, 0, 113, 10), d2 = ip4(203, 0, 113, 20), d3 = ip4(198, 51, 100, 7);
+        nbl_acl_net_t dn[2] = {{0, 0, 0x1111}, {0, 0, 0x2222}};
+        nbl_acl_dip_t dips[3] = {{d1, 0x1111}, {d2, 0x2222}, {d3, 0x3333}};
+        nbl_acl_rule_t dr = {.src = peer, .mask = m32, .proto = 6, .p0 = 443, .p1 = 443, .dset = 0x1111};
+        nbl_acl_policy_t dp = {.route_rules = &dr, .rn = 1, .nets = dn, .nn = 2, .dips = dips, .dn = 3};
+        n = mkpkt(b, peer, d1, 6, 40000, 443, T_SYN);
+        CHECK(nbl_acl_check_ex(&st, &dp, b, n, 1));
+        n = mkpkt(b, peer, d1, 6, 40000, 80, T_SYN);
+        CHECK(!nbl_acl_check_ex(&st, &dp, b, n, 1)); /* port */
+        n = mkpkt(b, peer2, d1, 6, 40000, 443, T_SYN);
+        CHECK(!nbl_acl_check_ex(&st, &dp, b, n, 1)); /* source */
+        n = mkpkt(b, peer, d2, 6, 40000, 443, T_SYN);
+        CHECK(!nbl_acl_check_ex(&st, &dp, b, n, 1)); /* served, but the rule names another set */
+        n = mkpkt(b, peer, d3, 6, 40000, 443, T_SYN);
+        CHECK(!nbl_acl_check_ex(&st, &dp, b, n, 1)); /* set of no served route */
+        n = mkpkt(b, peer, ip4(203, 0, 113, 11), 6, 40000, 443, T_SYN);
+        CHECK(!nbl_acl_check_ex(&st, &dp, b, n, 1)); /* not resolved */
+        CHECK(nbl_acl_dst_ok(&st, &dp, d2) && !nbl_acl_dst_ok(&st, &dp, d3));
+        /* a set rule never matches without the sets (nbl_acl_match) */
+        CHECK(!nbl_acl_match(&dr, 1, peer, d1, 6, true, 443));
+        /* an address resolved for a set is not inside a network route's range by accident */
+        nbl_acl_policy_t dp0 = dp;
+        dp0.dn = 0;
+        n = mkpkt(b, peer, d1, 6, 40000, 443, T_SYN);
+        CHECK(!nbl_acl_check_ex(&st, &dp0, b, n, 1));
+        /* the forwarder port on our own address is open to every peer, UDP only */
+        nbl_acl_policy_t fp = {.open_udp = 22054};
+        n = mkpkt(b, peer2, me, 17, 5000, 22054, 0);
+        CHECK(nbl_acl_check_ex(&st, &fp, b, n, 1));
+        n = mkpkt(b, peer2, me, 6, 5000, 22054, T_SYN);
+        CHECK(!nbl_acl_check_ex(&st, &fp, b, n, 1));
+        n = mkpkt(b, peer2, me, 17, 5000, 53, 0);
+        CHECK(!nbl_acl_check_ex(&st, &fp, b, n, 1));
+        fp.open_udp = 0;
+        n = mkpkt(b, peer2, me, 17, 5000, 0, 0);
+        CHECK(!nbl_acl_check_ex(&st, &fp, b, n, 1));
+    }
     n = mkpkt(b, peer, inet, 6, 40000, 80, T_SYN);
     CHECK(nbl_acl_check_ex(&st, &exitd, b, n, 1));
     /* conntrack is for our own address only: a tracked connection to a peer does not open

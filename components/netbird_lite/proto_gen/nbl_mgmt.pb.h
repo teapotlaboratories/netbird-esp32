@@ -84,6 +84,9 @@ typedef struct _management_NetbirdConfig {
 
 typedef struct _management_PeerConfig {
     pb_callback_t address;
+    /* Domain routes: clients ask the routing peer's DNS forwarder (otherwise they resolve the
+ domains themselves, which netbird-lite does not do). */
+    bool RoutingPeerDnsResolutionEnabled;
     int32_t mtu;
 } management_PeerConfig;
 
@@ -127,6 +130,8 @@ typedef struct _management_Route {
     int64_t Metric;
     bool Masquerade;
     pb_callback_t NetID;
+    pb_callback_t Domains; /* domain route (NetworkType 3): punycode, "*.x" for subdomains */
+    bool keepRoute; /* domain route: keep addresses the domain no longer resolves to */
 } management_Route;
 
 /* Firewall rule for traffic forwarded by a routing peer (sent to the routing peer only). */
@@ -138,6 +143,7 @@ typedef struct _management_RouteFirewallRule {
     bool has_portInfo;
     management_PortInfo portInfo;
     bool isDynamic;
+    pb_callback_t domains; /* domain route: the destination is what the forwarder resolved */
     uint32_t customProtocol;
 } management_RouteFirewallRule;
 
@@ -169,11 +175,11 @@ typedef struct _management_NameServerGroup {
     bool SearchDomainsEnabled;
 } management_NameServerGroup;
 
-/* ForwarderPort (4) is not used: nanopb skips it. */
 typedef struct _management_DNSConfig {
     bool ServiceEnable;
     pb_callback_t NameServerGroups;
     pb_callback_t CustomZones;
+    int64_t ForwarderPort; /* routing peers' DNS forwarder for domain routes; 0 means 5353 */
 } management_DNSConfig;
 
 typedef struct _management_NetworkMap {
@@ -261,18 +267,18 @@ extern "C" {
 #define management_HostConfig_init_default       {{{NULL}, NULL}, 0}
 #define management_RelayConfig_init_default      {{{NULL}, NULL}, {{NULL}, NULL}, {{NULL}, NULL}}
 #define management_NetbirdConfig_init_default    {{{NULL}, NULL}, false, management_HostConfig_init_default, false, management_RelayConfig_init_default}
-#define management_PeerConfig_init_default       {{{NULL}, NULL}, 0}
+#define management_PeerConfig_init_default       {{{NULL}, NULL}, 0, 0}
 #define management_RemotePeerConfig_init_default {{{NULL}, NULL}, {{NULL}, NULL}}
 #define management_PortRange_init_default        {0, 0}
 #define management_PortInfo_init_default         {0, {0}}
 #define management_FirewallRule_init_default     {{{NULL}, NULL}, _management_RuleDirection_MIN, _management_RuleAction_MIN, _management_RuleProtocol_MIN, {{NULL}, NULL}, false, management_PortInfo_init_default, 0, {{NULL}, NULL}}
-#define management_Route_init_default            {{{NULL}, NULL}, 0, {{NULL}, NULL}, 0, 0, {{NULL}, NULL}}
-#define management_RouteFirewallRule_init_default {{{NULL}, NULL}, _management_RuleAction_MIN, {{NULL}, NULL}, _management_RuleProtocol_MIN, false, management_PortInfo_init_default, 0, 0}
+#define management_Route_init_default            {{{NULL}, NULL}, 0, {{NULL}, NULL}, 0, 0, {{NULL}, NULL}, {{NULL}, NULL}, 0}
+#define management_RouteFirewallRule_init_default {{{NULL}, NULL}, _management_RuleAction_MIN, {{NULL}, NULL}, _management_RuleProtocol_MIN, false, management_PortInfo_init_default, 0, {{NULL}, NULL}, 0}
 #define management_SimpleRecord_init_default     {{{NULL}, NULL}, 0, {{NULL}, NULL}, 0, {{NULL}, NULL}}
 #define management_CustomZone_init_default       {{{NULL}, NULL}, {{NULL}, NULL}, 0, 0}
 #define management_NameServer_init_default       {{{NULL}, NULL}, 0, 0}
 #define management_NameServerGroup_init_default  {{{NULL}, NULL}, 0, {{NULL}, NULL}, 0}
-#define management_DNSConfig_init_default        {0, {{NULL}, NULL}, {{NULL}, NULL}}
+#define management_DNSConfig_init_default        {0, {{NULL}, NULL}, {{NULL}, NULL}, 0}
 #define management_NetworkMap_init_default       {0, false, management_PeerConfig_init_default, {{NULL}, NULL}, 0, {{NULL}, NULL}, false, management_DNSConfig_init_default, {{NULL}, NULL}, 0, {{NULL}, NULL}, 0}
 #define management_SyncResponse_init_default     {false, management_NetbirdConfig_init_default, false, management_NetworkMap_init_default}
 #define management_LoginResponse_init_default    {false, management_NetbirdConfig_init_default, false, management_PeerConfig_init_default}
@@ -284,18 +290,18 @@ extern "C" {
 #define management_HostConfig_init_zero          {{{NULL}, NULL}, 0}
 #define management_RelayConfig_init_zero         {{{NULL}, NULL}, {{NULL}, NULL}, {{NULL}, NULL}}
 #define management_NetbirdConfig_init_zero       {{{NULL}, NULL}, false, management_HostConfig_init_zero, false, management_RelayConfig_init_zero}
-#define management_PeerConfig_init_zero          {{{NULL}, NULL}, 0}
+#define management_PeerConfig_init_zero          {{{NULL}, NULL}, 0, 0}
 #define management_RemotePeerConfig_init_zero    {{{NULL}, NULL}, {{NULL}, NULL}}
 #define management_PortRange_init_zero           {0, 0}
 #define management_PortInfo_init_zero            {0, {0}}
 #define management_FirewallRule_init_zero        {{{NULL}, NULL}, _management_RuleDirection_MIN, _management_RuleAction_MIN, _management_RuleProtocol_MIN, {{NULL}, NULL}, false, management_PortInfo_init_zero, 0, {{NULL}, NULL}}
-#define management_Route_init_zero               {{{NULL}, NULL}, 0, {{NULL}, NULL}, 0, 0, {{NULL}, NULL}}
-#define management_RouteFirewallRule_init_zero   {{{NULL}, NULL}, _management_RuleAction_MIN, {{NULL}, NULL}, _management_RuleProtocol_MIN, false, management_PortInfo_init_zero, 0, 0}
+#define management_Route_init_zero               {{{NULL}, NULL}, 0, {{NULL}, NULL}, 0, 0, {{NULL}, NULL}, {{NULL}, NULL}, 0}
+#define management_RouteFirewallRule_init_zero   {{{NULL}, NULL}, _management_RuleAction_MIN, {{NULL}, NULL}, _management_RuleProtocol_MIN, false, management_PortInfo_init_zero, 0, {{NULL}, NULL}, 0}
 #define management_SimpleRecord_init_zero        {{{NULL}, NULL}, 0, {{NULL}, NULL}, 0, {{NULL}, NULL}}
 #define management_CustomZone_init_zero          {{{NULL}, NULL}, {{NULL}, NULL}, 0, 0}
 #define management_NameServer_init_zero          {{{NULL}, NULL}, 0, 0}
 #define management_NameServerGroup_init_zero     {{{NULL}, NULL}, 0, {{NULL}, NULL}, 0}
-#define management_DNSConfig_init_zero           {0, {{NULL}, NULL}, {{NULL}, NULL}}
+#define management_DNSConfig_init_zero           {0, {{NULL}, NULL}, {{NULL}, NULL}, 0}
 #define management_NetworkMap_init_zero          {0, false, management_PeerConfig_init_zero, {{NULL}, NULL}, 0, {{NULL}, NULL}, false, management_DNSConfig_init_zero, {{NULL}, NULL}, 0, {{NULL}, NULL}, 0}
 #define management_SyncResponse_init_zero        {false, management_NetbirdConfig_init_zero, false, management_NetworkMap_init_zero}
 #define management_LoginResponse_init_zero       {false, management_NetbirdConfig_init_zero, false, management_PeerConfig_init_zero}
@@ -325,6 +331,7 @@ extern "C" {
 #define management_NetbirdConfig_signal_tag      3
 #define management_NetbirdConfig_relay_tag       4
 #define management_PeerConfig_address_tag        1
+#define management_PeerConfig_RoutingPeerDnsResolutionEnabled_tag 5
 #define management_PeerConfig_mtu_tag            7
 #define management_RemotePeerConfig_wgPubKey_tag 1
 #define management_RemotePeerConfig_allowedIps_tag 2
@@ -346,12 +353,15 @@ extern "C" {
 #define management_Route_Metric_tag              5
 #define management_Route_Masquerade_tag          6
 #define management_Route_NetID_tag               7
+#define management_Route_Domains_tag             8
+#define management_Route_keepRoute_tag           9
 #define management_RouteFirewallRule_sourceRanges_tag 1
 #define management_RouteFirewallRule_action_tag  2
 #define management_RouteFirewallRule_destination_tag 3
 #define management_RouteFirewallRule_protocol_tag 4
 #define management_RouteFirewallRule_portInfo_tag 5
 #define management_RouteFirewallRule_isDynamic_tag 6
+#define management_RouteFirewallRule_domains_tag 7
 #define management_RouteFirewallRule_customProtocol_tag 8
 #define management_SimpleRecord_Name_tag         1
 #define management_SimpleRecord_Type_tag         2
@@ -372,6 +382,7 @@ extern "C" {
 #define management_DNSConfig_ServiceEnable_tag   1
 #define management_DNSConfig_NameServerGroups_tag 2
 #define management_DNSConfig_CustomZones_tag     3
+#define management_DNSConfig_ForwarderPort_tag   4
 #define management_NetworkMap_Serial_tag         1
 #define management_NetworkMap_peerConfig_tag     2
 #define management_NetworkMap_remotePeers_tag    3
@@ -451,6 +462,7 @@ X(a, STATIC,   OPTIONAL, MESSAGE,  relay,             4)
 
 #define management_PeerConfig_FIELDLIST(X, a) \
 X(a, CALLBACK, SINGULAR, STRING,   address,           1) \
+X(a, STATIC,   SINGULAR, BOOL,     RoutingPeerDnsResolutionEnabled,   5) \
 X(a, STATIC,   SINGULAR, INT32,    mtu,               7)
 #define management_PeerConfig_CALLBACK pb_default_field_callback
 #define management_PeerConfig_DEFAULT NULL
@@ -493,7 +505,9 @@ X(a, STATIC,   SINGULAR, INT64,    NetworkType,       3) \
 X(a, CALLBACK, SINGULAR, STRING,   Peer,              4) \
 X(a, STATIC,   SINGULAR, INT64,    Metric,            5) \
 X(a, STATIC,   SINGULAR, BOOL,     Masquerade,        6) \
-X(a, CALLBACK, SINGULAR, STRING,   NetID,             7)
+X(a, CALLBACK, SINGULAR, STRING,   NetID,             7) \
+X(a, CALLBACK, REPEATED, STRING,   Domains,           8) \
+X(a, STATIC,   SINGULAR, BOOL,     keepRoute,         9)
 #define management_Route_CALLBACK pb_default_field_callback
 #define management_Route_DEFAULT NULL
 
@@ -504,6 +518,7 @@ X(a, CALLBACK, SINGULAR, STRING,   destination,       3) \
 X(a, STATIC,   SINGULAR, UENUM,    protocol,          4) \
 X(a, STATIC,   OPTIONAL, MESSAGE,  portInfo,          5) \
 X(a, STATIC,   SINGULAR, BOOL,     isDynamic,         6) \
+X(a, CALLBACK, REPEATED, STRING,   domains,           7) \
 X(a, STATIC,   SINGULAR, UINT32,   customProtocol,    8)
 #define management_RouteFirewallRule_CALLBACK pb_default_field_callback
 #define management_RouteFirewallRule_DEFAULT NULL
@@ -546,7 +561,8 @@ X(a, STATIC,   SINGULAR, BOOL,     SearchDomainsEnabled,   4)
 #define management_DNSConfig_FIELDLIST(X, a) \
 X(a, STATIC,   SINGULAR, BOOL,     ServiceEnable,     1) \
 X(a, CALLBACK, REPEATED, MESSAGE,  NameServerGroups,   2) \
-X(a, CALLBACK, REPEATED, MESSAGE,  CustomZones,       3)
+X(a, CALLBACK, REPEATED, MESSAGE,  CustomZones,       3) \
+X(a, STATIC,   SINGULAR, INT64,    ForwarderPort,     4)
 #define management_DNSConfig_CALLBACK pb_default_field_callback
 #define management_DNSConfig_DEFAULT NULL
 #define management_DNSConfig_NameServerGroups_MSGTYPE management_NameServerGroup

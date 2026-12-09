@@ -1,4 +1,5 @@
-// libFuzzer target for the pure parsers: nbl_ws_next, nbl_relay_parse, nbl_grpc_rx_feed, nbl_acl_match.
+// libFuzzer target for the pure parsers: nbl_ws_next, nbl_relay_parse, nbl_grpc_rx_feed, nbl_acl_match,
+// and the routing peer's DNS forwarder (nbl_dns_parse_query, nbl_dns_reply).
 #include <stdint.h>
 #include <stddef.h>
 #include <string.h>
@@ -7,6 +8,7 @@
 #include "nbl_relaymsg.h"
 #include "nbl_grpc.h"
 #include "nbl_acl.h"
+#include "nbl_dns.h"
 
 static uint8_t wbuf[16384];
 static uint8_t wmsg[16384]; /* WS reassembly buffer - MUST be separate from the input buffer */
@@ -57,6 +59,21 @@ int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size)
         r.action = data[2] >> 1;
         uint32_t src; memcpy(&src, data + 13, 4);
         nbl_acl_match(&r, 1, src, 0, data[3], data[2] & 1, (uint16_t)((data[0] << 8) | data[1]));
+    }
+    /* 5. DNS forwarder: the input as a query from a peer, answered with 0..3 addresses */
+    {
+        char name[NBL_DNS_NAME_CAP];
+        uint16_t qt;
+        size_t qe;
+        static uint8_t out[512];
+        if (nbl_dns_parse_query(data, size, name, sizeof(name), &qt, &qe) == 0) {
+            if (qe > size || strlen(name) >= sizeof(name)) abort();
+            uint32_t ip[3] = {0x01020304, 0x05060708, 0x090a0b0c};
+            int n = data[size - 1] % 4;
+            int l = nbl_dns_reply(out, sizeof(out), data, qe, data[0] & 15, ip, n, 60);
+            if (l >= 0 && (size_t)l != qe + 16u * (unsigned)n) abort();
+            (void)nbl_dns_fwd_match(name[0] ? name : "x", name);
+        }
     }
     return 0;
 }

@@ -472,7 +472,41 @@ static bool cb_fw_rule(pb_istream_t *s, const pb_field_t *f, void **arg)
 
 /* ============================== Routes (routing peer) ============================== */
 
-#define NBL_NET_TYPE_IPV4 1 /* route.NetworkType: 1 IPv4, 2 IPv6, 3 domain */
+#define NBL_NET_TYPE_IPV4 1   /* route.NetworkType: 1 IPv4, 2 IPv6, 3 domain */
+#define NBL_NET_TYPE_DOMAIN 3
+
+uint32_t nbl_nm_dom_set_add(uint32_t acc, const char *domain, size_t len)
+{
+    uint32_t h = nbl_cr_hash_add(NBL_CR_HASH_INIT, domain, len);
+    h ^= h >> 15;
+    h *= 0x2c1b3c6dU;
+    h ^= h >> 12;
+    return acc + h; /* a sum: the order of the domains does not matter */
+}
+
+uint32_t nbl_nm_dom_set_end(uint32_t acc)
+{
+    return acc ? acc : 1; /* 0 means "no set" */
+}
+
+/* A domain of a route or route rule: "*." kept in front of the normalised rest. Returns its
+ * length in out, or -1. */
+static int norm_route_domain(const char *in, char *out, size_t cap)
+{
+    bool wild = in[0] == '*' && in[1] == '.';
+    size_t off = wild ? 2 : 0;
+    if (cap <= off) {
+        return -1;
+    }
+    int l = nbl_dns_norm(in + off, strlen(in + off), out + off, cap - off, NULL);
+    if (l < 0) {
+        return -1;
+    }
+    if (wild) {
+        memcpy(out, "*.", 2);
+    }
+    return l + (int)off;
+}
 
 typedef struct {
     char network[48];
@@ -480,7 +514,35 @@ typedef struct {
     char peer[NBL_NM_KEY_CAP];
     nbl_pb_str_t peer_arg;
     uint32_t netid; /* nbl_cr_hash() of NetID, whatever its length */
+    nbl_netmap_t *nm;
+    size_t dom_end;  /* the domains so far are written to nm->droute_pool[droute_pool_len..dom_end) */
+    int n_dom;
+    bool dom_bad;    /* a domain was unreadable, or more than fit */
 } route_ctx_t;
+
+/* Route.Domains: normalised ("*." kept in front of a normalised domain), written behind the used
+ * part of the pool; add_droute() keeps them by moving droute_pool_len. */
+static bool cb_route_domain(pb_istream_t *s, const pb_field_t *f, void **arg)
+{
+    route_ctx_t *rc = *arg;
+    char buf[NBL_DNS_NAME_CAP + 2];
+    nbl_pb_str_t a = {buf, sizeof(buf), false, false};
+    void *pa = &a;
+    if (!nbl_pb_decode_str(s, f, &pa)) {
+        return false;
+    }
+    char norm[NBL_DNS_NAME_CAP + 2];
+    int l = a.bad ? -1 : norm_route_domain(buf, norm, sizeof(norm));
+    char *pool = rc->nm->droute_pool;
+    if (l < 0 || rc->n_dom == NBL_NM_DROUTE_DOMAINS || rc->dom_end + (size_t)l + 1 > sizeof(rc->nm->droute_pool)) {
+        rc->dom_bad = true;
+        return true;
+    }
+    memcpy(pool + rc->dom_end, norm, (size_t)l + 1);
+    rc->dom_end += (size_t)l + 1;
+    rc->n_dom++;
+    return true;
+}
 
 /* Route.NetID: only its hash is kept (it groups the routes of one network) */
 static bool cb_route_netid(pb_istream_t *s, const pb_field_t *f, void **arg)
@@ -498,6 +560,64 @@ static bool cb_route_netid(pb_istream_t *s, const pb_field_t *f, void **arg)
     }
     rc->netid = x;
     return true;
+}
+
+/* A domain route of another peer (client side) */
+static void add_droute(nbl_netmap_t *nm, const route_ctx_t *rc, const management_Route *r)
+{
+    if (rc->peer_arg.bad || strlen(rc->peer) != NBL_NM_KEY_CAP - 1 || (!rc->n_dom && !rc->dom_bad)) {
+        nm->croutes_unsupported++;
+        return;
+    }
+    if (rc->dom_bad || nm->n_droutes == NBL_NM_MAX_DROUTES) {
+        nm->droutes_truncated++; /* a route with only some of its domains is not used */
+        return;
+    }
+    nbl_nm_droute_t *d = &nm->droutes[nm->n_droutes++];
+    d->off = (uint16_t)nm->droute_pool_len;
+    d->n_dom = (uint8_t)rc->n_dom;
+    d->keep = r->keepRoute;
+    d->metric = r->Metric;
+    memcpy(d->peer, rc->peer, sizeof(d->peer));
+    uint32_t g = nbl_cr_hash_add(rc->netid, "|", 1); /* NetID|domains, as route.NetString() */
+    const char *p = nm->droute_pool + nm->droute_pool_len;
+    for (int i = 0; i < rc->n_dom; i++) {
+        size_t l = strlen(p);
+        g = nbl_cr_hash_add(nbl_cr_hash_add(g, p, l), ",", 1);
+        p += l + 1;
+    }
+    d->group = g;
+    nm->droute_pool_len = rc->dom_end;
+}
+
+/* A domain route this device serves: its DNS forwarder answers for the domains */
+static void add_sdroute(nbl_netmap_t *nm, const route_ctx_t *rc, const management_Route *r)
+{
+    if (!rc->n_dom && !rc->dom_bad) {
+        nm->routes_unsupported++;
+        return;
+    }
+    uint32_t set = 0;
+    const char *p = nm->droute_pool + nm->droute_pool_len;
+    for (int i = 0; i < rc->n_dom; i++, p += strlen(p) + 1) {
+        set = nbl_nm_dom_set_add(set, p, strlen(p));
+    }
+    set = nbl_nm_dom_set_end(set);
+    for (int i = 0; !rc->dom_bad && i < nm->n_sdroutes; i++) {
+        if (nm->sdroutes[i].group == set) {
+            nm->sdroutes[i].masquerade |= r->Masquerade; /* the same domains in two routes */
+            return;
+        }
+    }
+    if (rc->dom_bad || nm->n_sdroutes == NBL_NM_MAX_SDROUTES) {
+        nm->routes_truncated++; /* a route with only some of its domains is not served */
+        return;
+    }
+    nm->sdroutes[nm->n_sdroutes++] = (nbl_nm_droute_t){.off = (uint16_t)nm->droute_pool_len,
+                                                       .n_dom = (uint8_t)rc->n_dom,
+                                                       .masquerade = r->Masquerade,
+                                                       .group = set};
+    nm->droute_pool_len = rc->dom_end;
 }
 
 /* A route of another peer (client side) */
@@ -538,16 +658,28 @@ static bool cb_route(pb_istream_t *s, const pb_field_t *f, void **arg)
     rc.netid = NBL_CR_HASH_INIT; /* no NetID */
     r.NetID.funcs.decode = cb_route_netid;
     r.NetID.arg = &rc;
+    rc.nm = nm;
+    rc.dom_end = nm->droute_pool_len;
+    r.Domains.funcs.decode = cb_route_domain;
+    r.Domains.arg = &rc;
     nm->routes_total++;
     if (!pb_decode(s, management_Route_fields, &r)) {
         nm->croutes_unsupported++; /* unreadable: whoever serves it, it is not used */
         return skip_rest(s);
     }
     if (!nm->own_key || rc.peer_arg.bad || strcmp(rc.peer, nm->own_key) != 0) {
-        add_croute(nm, &rc, &r); /* served by another peer */
+        if (r.NetworkType == NBL_NET_TYPE_DOMAIN || rc.n_dom || rc.dom_bad) {
+            add_droute(nm, &rc, &r);
+        } else {
+            add_croute(nm, &rc, &r); /* served by another peer */
+        }
         return true;
     }
     nm->routes_mine++;
+    if (r.NetworkType == NBL_NET_TYPE_DOMAIN || rc.n_dom || rc.dom_bad) {
+        add_sdroute(nm, &rc, &r);
+        return true;
+    }
     uint32_t ip;
     int pfx;
     if (r.NetworkType != NBL_NET_TYPE_IPV4 || rc.network_arg.bad ||
@@ -578,7 +710,30 @@ typedef struct {
     int n_src;     /* IPv4 entries */
     int n_src_all; /* all sourceRanges entries */
     bool src_bad;  /* invalid entry, or more IPv4 entries than fit */
+    uint32_t dset; /* domains: nbl_nm_dom_set_add() so far */
+    int n_dom;
+    bool dom_bad;
 } rrule_ctx_t;
+
+/* RouteFirewallRule.domains: only the address set they name is kept */
+static bool cb_rrule_domain(pb_istream_t *s, const pb_field_t *f, void **arg)
+{
+    rrule_ctx_t *rc = *arg;
+    char buf[NBL_DNS_NAME_CAP + 2], norm[NBL_DNS_NAME_CAP + 2];
+    nbl_pb_str_t a = {buf, sizeof(buf), false, false};
+    void *pa = &a;
+    if (!nbl_pb_decode_str(s, f, &pa)) {
+        return false;
+    }
+    int l = a.bad ? -1 : norm_route_domain(buf, norm, sizeof(norm));
+    if (l < 0) {
+        rc->dom_bad = true;
+        return true;
+    }
+    rc->dset = nbl_nm_dom_set_add(rc->dset, norm, (size_t)l);
+    rc->n_dom++;
+    return true;
+}
 
 /* RouteFirewallRule.sourceRanges: "a.b.c.d/n" (also "0.0.0.0/0"); IPv6 ranges are skipped. */
 static bool cb_route_src(pb_istream_t *s, const pb_field_t *f, void **arg)
@@ -616,8 +771,12 @@ static void convert_route_rule(nbl_netmap_t *nm, const management_RouteFirewallR
     if (!rule_action(o, fr->action, &drop)) {
         return;
     }
-    if (fr->isDynamic) {
-        nm->rfw_skipped++; /* domain routes are not supported: nothing is forwarded for them */
+    if (fr->isDynamic && (rc->dom_bad || !rc->n_dom)) {
+        if (rc->dom_bad) {
+            reject_rule(o, drop);
+        } else {
+            nm->rfw_skipped++; /* no domains (routing peers do not resolve them): not served */
+        }
         return;
     }
     uint8_t proto;
@@ -632,22 +791,26 @@ static void convert_route_rule(nbl_netmap_t *nm, const management_RouteFirewallR
         reject_rule(o, drop);
         return;
     }
-    if (rc->dest_arg.bad) {
-        reject_rule(o, drop);
-        return;
+    if (fr->isDynamic) {
+        r.dset = nbl_nm_dom_set_end(rc->dset); /* the addresses the forwarder resolved */
+    } else {
+        if (rc->dest_arg.bad) {
+            reject_rule(o, drop);
+            return;
+        }
+        if (strchr(rc->dest, ':')) {
+            nm->rfw_skipped++; /* IPv6 destination */
+            return;
+        }
+        uint32_t dip;
+        int dpfx;
+        if (!nbl_nm_parse_ip4(rc->dest, &dip, &dpfx) || dpfx < 0) {
+            reject_rule(o, drop); /* also an empty destination: none is not "any" */
+            return;
+        }
+        r.dmask = nbl_nm_mask4((unsigned)dpfx);
+        r.dst = dip & r.dmask;
     }
-    if (strchr(rc->dest, ':')) {
-        nm->rfw_skipped++; /* IPv6 destination */
-        return;
-    }
-    uint32_t dip;
-    int dpfx;
-    if (!nbl_nm_parse_ip4(rc->dest, &dip, &dpfx) || dpfx < 0) {
-        reject_rule(o, drop); /* also an empty destination: none is not "any" */
-        return;
-    }
-    r.dmask = nbl_nm_mask4((unsigned)dpfx);
-    r.dst = dip & r.dmask;
     if (rc->src_bad || rc->n_src_all == 0) {
         reject_rule(o, drop); /* no source is not "any source" */
         return;
@@ -675,6 +838,8 @@ static bool cb_route_rule(pb_istream_t *s, const pb_field_t *f, void **arg)
     fr.sourceRanges.arg = &rc;
     fr.destination.funcs.decode = nbl_pb_decode_str;
     fr.destination.arg = &rc.dest_arg;
+    fr.domains.funcs.decode = cb_rrule_domain;
+    fr.domains.arg = &rc;
     nm->rfw_total++;
     if (!pb_decode(s, management_RouteFirewallRule_fields, &fr)) {
         rule_out_t o = out_route(nm);
@@ -936,6 +1101,9 @@ int nbl_netmap_decode(const uint8_t *buf, size_t len, nbl_netmap_t *nm)
         nm->mtu = r.NetworkMap.peerConfig.mtu;
         nm->has_dns = r.NetworkMap.has_DNSConfig;
         nm->dns_enabled = nm->has_dns && r.NetworkMap.DNSConfig.ServiceEnable;
+        int64_t fp = r.NetworkMap.DNSConfig.ForwarderPort;
+        nm->dns_fwd_port = fp > 0 && fp < 65536 ? (uint16_t)fp : 5353;
+        nm->droute_via_peer = r.NetworkMap.peerConfig.RoutingPeerDnsResolutionEnabled;
     }
     if (!nm->dns_enabled) {
         /* DNS management disabled for this peer: the official client then serves no names */

@@ -346,6 +346,61 @@ reference backend (`CONFIG_NBL_H2_NGHTTP2`).
   25 s), so it counted as not connected for long stretches. With the option off the routes are
   logged as not used and the wrapper is not linked (3 KB less flash).
 
+### Domain routes
+
+- A domain route has `NetworkType` 3, the placeholder `Network` 192.0.2.0/32, `Domains` (field 8,
+  punycode, `*.x` for subdomains) and `keepRoute` (9). The official client groups the routes of
+  one network as `NetID|domain,domain,...` and picks the routing peer as for network routes.
+- Two modes, chosen by `PeerConfig.RoutingPeerDnsResolutionEnabled` (field 5, an account
+  setting, on by default): on, the client sends queries for the domains to the routing peer's
+  DNS forwarder; off, it resolves the domains itself every minute (`dynamic/route.go`).
+- The forwarder listens on the routing peer's overlay address, UDP and TCP, port
+  `DNSConfig.ForwarderPort` (field 4): 22054 when every peer of the account is 0.59.0 or newer,
+  otherwise 5353 (0 means 5353). It answers only the route's domains (others: REFUSED), with
+  flat A/AAAA records under the queried name and TTL 60, and adds each address to a firewall set
+  per route: the routing peer forwards traffic only to addresses its own forwarder handed out.
+- Client side (`dnsinterceptor/handler.go`): the route's domains sit in the DNS handler chain at
+  priority 100, below the management cache (the NetBird server names, 150) and above local
+  zones (75) and nameserver groups (50). `*.example.com` matches subdomains only. The query goes
+  over UDP to the current routing peer, 8 s timeout, no fallback: SERVFAIL. Every A record
+  becomes a /32 route and allowed IP of that peer, keyed by the queried name; without
+  `keepRoute` addresses missing from a new answer are removed. TTL is ignored. On a peer change
+  the addresses move to the new peer without a new query (`AddAllowedIPs`).
+- netbird-lite: the lwIP resolve hook asks the routing peer's forwarder (the query is sent again
+  every 2 s within the 8 s), adds the answer's addresses to a table in the lwIP thread before
+  `getaddrinfo()` returns (so the first packet already takes the route), and the route hook
+  looks addresses up there before the networks. The names of the NetBird servers are excluded,
+  like the official client's management cache. Legacy mode (setting off) is not implemented.
+- Tested on the ESP32-S3 (2026-12-09) against the test server with official clients as routing
+  peers: a route for 172-18-0-1.sslip.io made 172.18.0.1 reachable (unreachable before the
+  lookup, through the routing peer after it); `*.sslip.io` covered other names but not sslip.io
+  itself nor the test server's own 192-168-7-194.sslip.io; a second routing peer with a lower
+  metric took over with the addresses; when it was stopped, lookups failed after 8 s and worked
+  again through the first peer after 32 s, whose forwarder had to hand out an address before it
+  forwarded traffic to it (as on the official client); the account setting turned off and on
+  removed and restored the route. With `keep_route` on and off pool.ntp.org kept its 4
+  addresses (the same set, in another order), so replacing addresses was not seen.
+- Routing peer side: the route arrives with the peer's own key; its `RouteFirewallRule`s have
+  `isDynamic` (6) and `domains` (7) instead of a usable destination. The official routing peer
+  (`dnsfwd`, `firewall` sets) keeps one address set per route, named after its domains; the
+  rules name that set as destination.
+- netbird-lite as routing peer: one set per served route, identified by an order-independent
+  hash of its normalised domains, which the rules' `domains` give too. The forwarder (its own
+  task, UDP on the NetBird address and `ForwarderPort`) asks the device's DNS servers for A
+  records, adds the addresses to the sets of every served route whose domains match (in the
+  lwIP thread, before the answer goes out), and answers with TTL 60. NXDOMAIN is passed on,
+  upstream failure is SERVFAIL, AAAA gets an empty answer. The forwarder port is open in the
+  inbound filter for every peer, as the official routing peer adds a rule for it.
+- Tested on the ESP32-S3 (2026-12-09) with an official client (0.85.0) as client of a route
+  `*.nip.io` served by the device (masquerade): the client's lookup of 10-66-0-1.nip.io went to
+  the device's forwarder, the client added 10.66.0.1 through the device, and ping (about 10 ms)
+  and TCP to the lab AP worked. After a restart of the device the client still routed 10.66.0.1
+  to it, the device dropped the traffic until the client resolved the name again (as the
+  official routing peer would). The forwarder answered names outside the domains with REFUSED,
+  the apex nip.io with its addresses, foo.invalid (a second domain of the route) with NXDOMAIN.
+  With access control groups and no policy no route rule arrived and the traffic was dropped;
+  a policy for TCP 53 let TCP 53 through and dropped ping.
+
 ## DNS (NetworkMap.DNSConfig)
 
 - `DNSConfig` (field 6 of `NetworkMap`): `ServiceEnable`, `NameServerGroups`, `CustomZones`. The
@@ -428,9 +483,10 @@ reference backend (`CONFIG_NBL_H2_NGHTTP2`).
 4. Many remote peers: a dynamic peer table, WireGuard peers activated only on demand.
 5. Optional: outbound filtering, IPv6 overlay.
 6. DNS: CNAME records, a primary nameserver group by default (now opt-in with
-   `CONFIG_NBL_DNS_PRIMARY`, untested on hardware), answering DNS queries from peers (needed for
-   domain routes on a routing peer, roadmap item 5).
+   `CONFIG_NBL_DNS_PRIMARY`, untested on hardware), answering DNS queries from peers (only the
+   domain route forwarder answers, for its domains).
 7. Routes of other peers: exit nodes (needs the server bypass for every outgoing connection the
-   application makes too, and a selection), domain routes, latency in the choice of routing peer,
+   application makes too, and a selection), domain routes without the routing peers' DNS
+   resolution (legacy mode), latency in the choice of routing peer,
    and faster failover (the relay's notice that a peer left, ICE state) than the 40 s without a
    packet from the routing peer.

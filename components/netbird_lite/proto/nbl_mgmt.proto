@@ -56,6 +56,9 @@ message NetbirdConfig {
 
 message PeerConfig {
   string address = 1;
+  // Domain routes: clients ask the routing peer's DNS forwarder (otherwise they resolve the
+  // domains themselves, which netbird-lite does not do).
+  bool RoutingPeerDnsResolutionEnabled = 5;
   int32 mtu = 7;
 }
 
@@ -116,6 +119,8 @@ message Route {
   int64 Metric = 5;
   bool Masquerade = 6;
   string NetID = 7;
+  repeated string Domains = 8; // domain route (NetworkType 3): punycode, "*.x" for subdomains
+  bool keepRoute = 9;          // domain route: keep addresses the domain no longer resolves to
 }
 
 // Firewall rule for traffic forwarded by a routing peer (sent to the routing peer only).
@@ -126,6 +131,7 @@ message RouteFirewallRule {
   RuleProtocol protocol = 4;
   PortInfo portInfo = 5;
   bool isDynamic = 6;
+  repeated string domains = 7; // domain route: the destination is what the forwarder resolved
   uint32 customProtocol = 8;
 }
 
@@ -157,11 +163,11 @@ message NameServerGroup {
   bool SearchDomainsEnabled = 4;
 }
 
-// ForwarderPort (4) is not used: nanopb skips it.
 message DNSConfig {
   bool ServiceEnable = 1;
   repeated NameServerGroup NameServerGroups = 2;
   repeated CustomZone CustomZones = 3;
+  int64 ForwarderPort = 4; // routing peers' DNS forwarder for domain routes; 0 means 5353
 }
 
 message NetworkMap {
