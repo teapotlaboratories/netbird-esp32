@@ -60,6 +60,13 @@ To test:
 - [ ] A user pending approval or blocked; a token of another user for an existing peer.
 - [ ] Peer approval on, and the provider not reachable while the device waits.
 
+## Routing peer waiting for a slot
+
+Tested with one slot (`build-slot1`, test server): nb-peer2 (no route) held the slot connected,
+a new map made nb-peer1 the routing peer of `*.sslip.io`, which had to wait; after nb-peer2
+stopped, nb-peer1 got the slot through the 30 s retry and the domain route was used at once
+(`1-2-3-7.sslip.io` resolved through it) without a new map.
+
 ## Peer up count
 
 `peers_up` with both test peers stopped (lazy connections off): 0 after 134 to 139 s (was still

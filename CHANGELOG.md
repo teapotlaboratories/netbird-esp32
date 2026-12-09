@@ -106,6 +106,10 @@ All notable changes to this project are documented here. The format follows
 
 ### Fixed
 
+- A routing peer that got its table slot after the network map (by an offer, or once a slot
+  was free) was not used for its routes until the next map, and could lose the slot again;
+  one still waiting now retries every 30 s. Exit nodes and routes the device does not use no
+  longer give their peers slot priority. The peer counts follow every slot change.
 - A peer that went away counted as connected (`peers_up`) for up to 9 minutes: the previous
   WireGuard keypair kept it "up" until the session reset. A peer is now up while its current
   keypair is usable (a handshake within 180 s, renewed every 2 minutes in a live session), and

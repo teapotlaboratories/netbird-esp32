@@ -270,7 +270,9 @@ static struct {
     /* Routes of other peers (CONFIG_NBL_CLIENT_ROUTES): candidates from the last network map, the
      * chosen peers, and the table in effect in lwIP */
     nbl_cr_route_t cr[CR_CANDS]; /* domain routes too: network 0, prefix 0 */
+    int16_t cr_map[CR_CANDS];    /* the routing peer's entry in map[], -1 = none */
     int n_cr;
+    int64_t cr_pull_us;          /* last try to get a slot for a waiting routing peer */
     nbl_cr_sel_t cr_sel[CR_CANDS];
     int n_cr_sel;
     struct {             /* per chosen group: had a reachable peer, reported without one */
@@ -1571,8 +1573,10 @@ static peer_t *peer_swap_in(const nbl_nm_peer_t *np, const char *why)
 static bool map_key_routes(const nbl_netmap_t *nm, const char *key)
 {
 #if CROUTES
+    uint32_t omask = nbl_nm_mask4(C.my_prefix), onet = C.my_ip & omask;
     for (int i = 0; i < nm->n_croutes; i++) {
-        if (!strcmp(nm->croutes[i].peer, key)) {
+        const nbl_nm_croute_t *c = &nm->croutes[i]; /* only routes croutes_apply() uses: no exit node */
+        if (!strcmp(c->peer, key) && nbl_cr_check(c->net, c->prefix, onet, omask) == NBL_CR_OK) {
             return true;
         }
     }
@@ -1910,6 +1914,24 @@ static void croutes_avail(const nbl_cr_peer_t *ps, int64_t now_us)
     C.n_cr_avail = n;
 }
 
+/* A routing peer still waiting for a slot (every slot was connected or kept when the map came)
+ * gets one as soon as a peer without a session can give it: tried every CR_PULL_US. A lazy remote
+ * routing peer would otherwise wait until it offers, which it does only for traffic of its own. */
+#define CR_PULL_US (30LL * 1000000)
+
+static void croutes_pull(int64_t now_us)
+{
+    if (!CROUTES || now_us - C.cr_pull_us < CR_PULL_US) {
+        return;
+    }
+    C.cr_pull_us = now_us;
+    for (int i = 0; i < C.n_cr; i++) {
+        if (C.cr[i].peer < 0 && C.cr_map[i] >= 0 && C.cr_map[i] < C.n_map && !peer_by_key(C.map[C.cr_map[i]].key)) {
+            peer_swap_in(&C.map[C.cr_map[i]], "routing peer");
+        }
+    }
+}
+
 /* Once a second and after each network map: choose the routing peers and hand the result to
  * lwIP when it changed. */
 static void croutes_tick(int64_t now_us)
@@ -1939,8 +1961,16 @@ static void croutes_tick(int64_t now_us)
         }
     }
     for (int i = 0; i < C.n_cr; i++) {
-        if (C.cr[i].peer >= 0 && !C.peers[C.cr[i].peer].used) {
-            C.cr[i].peer = -1; /* the peer is gone (its WireGuard entry could not be re-added) */
+        /* the routing peer by key: it may have got a slot after the map (an offer, a swap) or
+         * lost it, and a freed slot may hold another peer now */
+        const char *key = C.cr_map[i] >= 0 && C.cr_map[i] < C.n_map ? C.map[C.cr_map[i]].key : NULL;
+        int k = C.cr[i].peer;
+        if (k >= 0 && (!C.peers[k].used || (key && strcmp(C.peers[k].key, key) != 0))) {
+            C.cr[i].peer = k = -1;
+        }
+        if (k < 0 && key) {
+            const peer_t *p = peer_by_key(key);
+            C.cr[i].peer = p ? (int)(p - C.peers) : -1;
         }
     }
     C.n_cr_sel = nbl_cr_select(C.cr, C.n_cr, ps, MAX_PEERS, C.cr_sel, C.n_cr_sel, CROUTES + DROUTES, now_us / 1000);
@@ -2037,6 +2067,12 @@ static void croutes_tick(int64_t now_us)
     C.st.domain_route_ips = nbl_wg_droute_count();
 }
 
+static int16_t cr_map_index(const char *key)
+{
+    const nbl_nm_peer_t *m = map_by_key(key);
+    return m ? (int16_t)(m - C.map) : -1;
+}
+
 /* The routes of other peers in a network map: the candidates for croutes_tick() */
 static void croutes_apply(const nbl_netmap_t *nm)
 {
@@ -2061,6 +2097,7 @@ static void croutes_apply(const nbl_netmap_t *nm)
         }
         const peer_t *p = peer_by_key(c->peer);
         nopeer += !p;
+        C.cr_map[C.n_cr] = cr_map_index(c->peer);
         C.cr[C.n_cr++] = (nbl_cr_route_t){c->net, c->prefix, c->group, c->metric, p ? (int)(p - C.peers) : -1};
     }
     /* domain routes: only if the routing peers resolve their domains (account setting). The names
@@ -2082,6 +2119,7 @@ static void croutes_apply(const nbl_netmap_t *nm)
         const nbl_nm_droute_t *d = &nm->droutes[i];
         const peer_t *p = peer_by_key(d->peer);
         nopeer += !p;
+        C.cr_map[C.n_cr] = cr_map_index(d->peer);
         C.cr[C.n_cr++] = (nbl_cr_route_t){0, 0, d->group, d->metric, p ? (int)(p - C.peers) : -1};
         bool known = false;
         for (int j = 0; j < C.n_dr && !known; j++) {
@@ -3249,12 +3287,13 @@ static void tick(void)
     if (relay) {
         nbl_relay_get_instance(inst, sizeof(inst));
     }
-    int up = 0;
+    int up = 0, used = 0;
     for (int i = 0; i < MAX_PEERS; i++) {
         peer_t *p = &C.peers[i];
         if (!p->used) {
             continue;
         }
+        used++;
         p->up = nbl_wg_peer_up(p->wg_slot);
         up += p->up;
         if (relay && p->remote_known && !p->idle) {
@@ -3288,6 +3327,8 @@ static void tick(void)
         }
     }
     C.st.peers_up = up;
+    C.st.peers = used; /* slots change between maps too (swaps, a peer that could not be re-added) */
+    C.st.peers_waiting = C.n_map > used ? C.n_map - used : 0;
     lazy_tick(now);
     int idle = 0;
     for (int i = 0; i < MAX_PEERS; i++) {
@@ -3295,6 +3336,7 @@ static void tick(void)
     }
     C.st.peers_idle = idle;
     C.st.peers_direct = ice_poll(now);
+    croutes_pull(now);
     croutes_tick(now);
     if (relay != C.st.relay_up) {
         nbl_event_post(relay ? NBL_EVT_RELAY_UP : NBL_EVT_RELAY_DOWN, NULL, "relays=%d", nbl_relay_count());

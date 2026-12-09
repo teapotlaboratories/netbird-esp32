@@ -342,7 +342,9 @@ map has more peers, netbird-lite remembers up to `CONFIG_NBL_MAP_PEERS` of them 
 the slots by need, so a small board can still reach any peer of a large network:
 
 - Free slots go to routing peers of the routes in the map first, then to permanent peers, then
-  to lazy ones, in the map's order. Routing peers may take the slot of a peer without a session.
+  to lazy ones, in the map's order. Routing peers may take the slot of a peer without a session;
+  one that finds none keeps trying every 30 s, and its routes are used as soon as it has a slot.
+  Exit nodes and routes the device does not use give no priority.
 - A waiting peer gets a slot when it offers a connection (another peer wants to reach the
   device) or when the device sends to its address. The first packet is lost; the
   application's retry (a TCP SYN after a second) gets through.
