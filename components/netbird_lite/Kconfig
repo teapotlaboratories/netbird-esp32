@@ -45,17 +45,28 @@ menu "netbird-lite"
             reported either way.
 
     config NBL_MAX_PEERS
-        int "Maximum number of remote peers"
+        int "Maximum number of remote peers in the table"
         default 4
-        range 1 64
+        range 1 250
         help
-            Each peer costs about 1.1 KB of RAM: about 0.35 KB in the static peer table
-            (internal RAM) and about 0.75 KB of WireGuard state, allocated as one block
-            when the interface comes up (in PSRAM when that block is larger than
-            CONFIG_SPIRAM_MALLOC_ALWAYSINTERNAL and PSRAM is enabled). Without PSRAM stay
-            at 8 or below. Additional peers in the network map are ignored and reported in
-            the log; the first ones the server lists are kept. A routing peer needs one
-            entry per client that uses its routes.
+            Peers with a WireGuard entry. Each costs about 1.2 KB of RAM: about 0.4 KB in the
+            peer table and about 0.75 KB of WireGuard state, both allocated at start (in PSRAM
+            when PSRAM is enabled and the block is larger than
+            CONFIG_SPIRAM_MALLOC_ALWAYSINTERNAL). Without PSRAM stay at 8 or below.
+            When the network map has more peers, the others wait (CONFIG_NBL_MAP_PEERS): one
+            gets a slot when it offers a connection or this device sends to it, taking the
+            slot of a peer without a session (an idle lazy peer first, then one that never
+            answered). Routing peers of routes get slots first and keep them. A routing peer
+            needs one entry per client that uses its routes at the same time.
+
+    config NBL_MAP_PEERS
+        int "Peers remembered from the network map"
+        default 64
+        range 1 1024
+        help
+            Peers of the network map kept as candidates for a table slot (at least
+            CONFIG_NBL_MAX_PEERS). About 52 bytes each, plus as much again while a network map
+            is decoded. Peers beyond this number are not used at all; the log says how many.
 
     choice NBL_LAZY
         prompt "Lazy connections"

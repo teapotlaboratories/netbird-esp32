@@ -496,6 +496,22 @@ reference backend (`CONFIG_NBL_H2_NGHTTP2`).
   60 s later: `SyncMeta` within 4 and 26 s, and with the range set to 192.168.77.0/24 the
   network map gained the peer 0.3 s after the first `SyncMeta` and lost it after the second.
 
+## More peers than slots
+
+- The official client has no peer limit; netbird-lite keeps `CONFIG_NBL_MAX_PEERS` peers in its
+  table (WireGuard entries, signal state) and up to `CONFIG_NBL_MAP_PEERS` of the map's peers as
+  candidates. Signal messages from a candidate are decrypted with a key computed for the moment;
+  an OFFER gives it a slot (`nbl_slot_pick()`), anything else is dropped. An official client
+  retries an unanswered offer with a growing backoff, so a peer whose offers went unanswered may
+  take a while to try again; on the test server the waiting peer offered 34 s after the device
+  started and got the slot.
+- Outbound: the WireGuard netif's output records a NetBird address without a WireGuard peer
+  (`ERR_RTE`), and the control task gives that candidate a slot within a second.
+- wireguard-lwip numbers its peers with `u8_t` and 0xff as "none": at most 254 entries.
+- Tested on the ESP32-S3 (2026-12-09): 102 peers in a 128-entry table (100 placeholders
+  registered on the test server with a setup key through the same `Login`), and slot swaps
+  with a one-entry table (see TESTING.md).
+
 ## DNS (NetworkMap.DNSConfig)
 
 - `DNSConfig` (field 6 of `NetworkMap`): `ServiceEnable`, `NameServerGroups`, `CustomZones`. The
@@ -575,7 +591,8 @@ reference backend (`CONFIG_NBL_H2_NGHTTP2`).
    hardware (needs a second relay server).
 3. Long-term run of an unattended device with `CONFIG_NBL_OFFLINE_REBOOT` (tested only with a
    1-minute period and a 2-minute Wi-Fi outage).
-4. Many remote peers: a dynamic peer table, WireGuard peers activated only on demand.
+4. Many remote peers: done with slots on demand (see README, More peers than slots); open: a
+   peer table that grows at run time instead of `CONFIG_NBL_MAX_PEERS` fixed at build time.
 5. Optional: outbound filtering, IPv6 overlay.
 6. DNS: CNAME records, a primary nameserver group by default (now opt-in with
    `CONFIG_NBL_DNS_PRIMARY`, untested on hardware), answering DNS queries from peers (only the

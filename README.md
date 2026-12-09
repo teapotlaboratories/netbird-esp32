@@ -77,8 +77,8 @@ relay connection drops.
 - SSO only with the device flow (a code confirmed on another device), see
   [SSO login](#sso-login); no browser login on the device itself.
 - Inbound filtering only; outbound traffic is not filtered.
-- At most `CONFIG_NBL_MAX_PEERS` remote peers (default 4); further peers in the network map are
-  ignored and logged.
+- At most `CONFIG_NBL_MAX_PEERS` connections at a time (default 4, up to 250); further peers of
+  the network map wait for a slot, see [More peers than slots](#more-peers-than-slots).
 
 ## Measured performance
 
@@ -177,7 +177,8 @@ Kconfig (`idf.py menuconfig` -> *netbird-lite*):
 | Option | Default | Meaning |
 |---|---|---|
 | `NBL_H2_LITE` / `NBL_H2_NGHTTP2` | lite | HTTP/2 implementation. nghttp2 needs `idf.py add-dependency "espressif/nghttp^1.65.0"` and costs about 70 KB more flash |
-| `NBL_MAX_PEERS` | 4 | remote peers (1-64), about 1.1 KB of RAM each; above 8 only with PSRAM (ESP32-S3 example: 32) |
+| `NBL_MAX_PEERS` | 4 | peer table slots (1-250), about 1.2 KB of RAM each, allocated at start (in PSRAM if there is some); above 8 only with PSRAM (ESP32-S3 example: 64) |
+| `NBL_MAP_PEERS` | 64 | peers remembered from the network map (at least `NBL_MAX_PEERS`), 52 bytes each; the rest [wait for a slot](#more-peers-than-slots) |
 | `NBL_SSO` | y | [SSO login](#sso-login) with the device flow when there is no setup key or the SSO session expired; about 7 KB of flash |
 | `NBL_META_DETAILS` | y | report network addresses, MACs, chip and factory MAC to management, see [Peer metadata](#peer-metadata); about 1.5 KB of flash |
 | `NBL_DIRECT` | y | direct peer-to-peer connections (ICE over UDP); off: relay only |
@@ -327,6 +328,28 @@ the account and management say, always, or never):
   too, and one is not closed while another is still active, so the route can fail over.
 - Peers older than NetBird 0.45.0, and peers management marks as permanent, always stay
   connected. `nbl_status_t.peers_idle` counts the idle peers; `/status` shows it.
+
+## More peers than slots
+
+The peer table has `CONFIG_NBL_MAX_PEERS` slots, each with a WireGuard entry. When the network
+map has more peers, netbird-lite remembers up to `CONFIG_NBL_MAP_PEERS` of them and hands out
+the slots by need, so a small board can still reach any peer of a large network:
+
+- Free slots go to routing peers of the routes in the map first, then to permanent peers, then
+  to lazy ones, in the map's order. Routing peers may take the slot of a peer without a session.
+- A waiting peer gets a slot when it offers a connection (another peer wants to reach the
+  device) or when the device sends to its address. The first packet is lost; the
+  application's retry (a TCP SYN after a second) gets through.
+- The slot comes from a peer without a session: an idle lazy peer first, then one that never
+  answered, then one whose session went down, the longest inactive of them. Connected peers,
+  routing peers of routes and peers that got their slot this way in the last two minutes keep
+  theirs. If none can go, the peer keeps waiting (logged once a minute).
+- `nbl_status_t.peers_waiting` counts the waiting peers; `/status` shows it. The log says when
+  the map has more peers than slots, and how many are not remembered at all.
+
+With lazy connections on, idle peers give their slots up at once, so a 4-slot board serves
+whichever peers are in use. Without them every peer stays connected once it has a slot, and
+waiting peers get one only as peers drop out.
 
 ## SSO login
 

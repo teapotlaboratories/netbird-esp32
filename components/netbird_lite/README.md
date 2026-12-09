@@ -52,7 +52,9 @@ On an ESP32-C6 over Wi-Fi: 46-50 ms ping and 143-146 kB/s for a 200 KB download 
   that management evaluates from it work (network range, NetBird version, location); process and
   certificate checks do not.
 - Inbound filtering only. Policies with port ranges do not reach the device.
-- At most `CONFIG_NBL_MAX_PEERS` remote peers (default 4, up to 64).
+- At most `CONFIG_NBL_MAX_PEERS` connections at a time (default 4, up to 250); further peers of
+  the network map (`CONFIG_NBL_MAP_PEERS`) wait and get a slot when they offer a connection or the
+  device sends to them.
 
 Tested against a self-hosted NetBird v0.80.0 on ESP32-C6 hardware and on ESP32 under QEMU.
 

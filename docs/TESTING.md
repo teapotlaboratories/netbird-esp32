@@ -60,6 +60,21 @@ To test:
 - [ ] A user pending approval or blocked; a token of another user for an existing peer.
 - [ ] Peer approval on, and the provider not reachable while the device waits.
 
+## More peers than slots (`CONFIG_NBL_MAX_PEERS`, `CONFIG_NBL_MAP_PEERS`)
+
+Tested on the test server: 102 peers (100 placeholders registered with a setup key) in a
+128-slot table, traffic from both real peers, then all 100 deleted at once; with one slot and
+two real peers (routes off, 1-minute lazy timeout): the waiting peer's offer took the idle
+peer's slot, the other's offer waited while that peer was connected, and once it went idle a
+connection from the device took the slot back (`traffic for it`); counts with 102 peers and 64
+remembered.
+
+To test:
+- [ ] Lazy connections off: waiting peers get a slot only as peers drop out.
+- [ ] A routing peer among the waiting ones (it must get a slot first and keep it).
+- [ ] A board without PSRAM (ESP32-C6) with 4 slots on the production account (35 peers).
+- [ ] Two waiting peers offering at the same moment, several times (no thrashing).
+
 ## Peer metadata (`CONFIG_NBL_META_DETAILS`)
 
 Tested on the test server: the stored metadata (address, MAC, serial, chip, manufacturer, flags);

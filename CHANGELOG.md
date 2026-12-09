@@ -8,6 +8,10 @@ All notable changes to this project are documented here. The format follows
 
 ### Added
 
+- More peers than table slots: peers of the network map beyond `CONFIG_NBL_MAX_PEERS` wait
+  (`CONFIG_NBL_MAP_PEERS`, 64) and get a slot when they offer a connection or the device sends
+  to them, taking the slot of a peer without a session (idle lazy peers first). Routing peers of
+  routes get slots first. `nbl_status_t.peers_waiting`; `/status` shows it.
 - Peer metadata as the official client sends it (`CONFIG_NBL_META_DETAILS`, on by default): the
   IPv4 addresses and MACs of the network interfaces, the chip as product name, Espressif as
   manufacturer, the factory MAC as serial number, and settings flags that follow the build
@@ -71,6 +75,10 @@ All notable changes to this project are documented here. The format follows
   entries, and a 6 KB lwIP TCP/IP task stack for forwarding (4 KB left 0.7 KB as an exit node).
 
 ### Changed
+
+- `CONFIG_NBL_MAX_PEERS` goes up to 250 (was 64). The peer table is allocated at start, in
+  PSRAM when there is some: the ESP32-S3 example with 64 peers keeps about 29 KB more internal
+  RAM free.
 
 - Reported version `0.85.0+netbird-lite.0.3.0` (was 0.44.0): port-range rules are delivered,
   and the account's DNS forwarder port is no longer held back.

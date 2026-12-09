@@ -96,10 +96,12 @@ typedef struct {
     char last_error[96];
     bool signal_up, relay_up; /* relay_up: the home relay (the one announced to peers) */
     int relays;            /* connected relay servers: home plus those of peers (CONFIG_NBL_RELAY_CONNS) */
-    int peers;             /* remote peers in the network map (at most CONFIG_NBL_MAX_PEERS) */
+    int peers;             /* remote peers in the table (at most CONFIG_NBL_MAX_PEERS) */
     int peers_up;          /* of those, peers with a valid WireGuard keypair */
     int peers_direct;      /* of those, peers on a direct path (CONFIG_NBL_DIRECT), not the relay */
     int peers_idle;        /* peers with a lazy connection that is idle now (no session) */
+    int peers_waiting;     /* peers of the network map without a table slot (CONFIG_NBL_MAX_PEERS);
+                              one gets a slot when it offers or this device sends to it */
     int acl_rules;         /* inbound firewall entries in effect */
     uint32_t relay_rx, relay_tx, relay_dropped, relay_reconnects; /* relay packet/connection counters */
     uint32_t acl_pass, acl_drop; /* inbound packets passed/dropped by the firewall */

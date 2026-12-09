@@ -14,6 +14,7 @@ idf_component_register(
         "src/nbl_netmap.c"
         "src/nbl_relay.c"
         "src/nbl_relaymsg.c"
+        "src/nbl_slots.c"
         "src/nbl_sso.c"
         "src/nbl_stun.c"
         "src/nbl_ws.c"

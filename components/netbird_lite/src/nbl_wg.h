@@ -47,6 +47,9 @@ void nbl_wg_probe(int slot);
 /** true once after a packet for this slot's peer was dropped for lack of a session (the flag is
  *  cleared by the call). Lets the caller reconnect a peer that went idle. Thread-safe. */
 bool nbl_wg_take_wanted(int slot);
+/** A NetBird address this device sent to while no WireGuard peer had it (a peer of the network
+ *  map that waits for a table slot), and clears it; 0 = none since the last call. */
+uint32_t nbl_wg_take_missed(void);
 /** Thread-safe and non-blocking: copies the packet and queues it for the TCP/IP thread. Packets
  *  longer than MTU + 48 bytes, or beyond 16 KB queued, are dropped and counted as rx_bad. */
 void nbl_wg_rx(int tag, const uint8_t *pkt, size_t len);

@@ -8,6 +8,7 @@
 #include <time.h>
 
 #include "esp_chip_info.h"
+#include "esp_heap_caps.h"
 #include "esp_log.h"
 #include "esp_mac.h"
 #include "esp_random.h"
@@ -28,6 +29,7 @@
 #include "nbl_meta.h"
 #include "nbl_netmap.h"
 #include "nbl_relay.h"
+#include "nbl_slots.h"
 #if CONFIG_NBL_SSO
 #include "nbl_sso_esp.h"
 #endif
@@ -75,6 +77,9 @@ static const char *TAG = "nbl";
 #define NBL_VERSION "0.85.0+netbird-lite." NBL_LITE_VERSION
 
 #define MAX_PEERS CONFIG_NBL_MAX_PEERS
+/* Peers remembered from the network map: those in the table plus those waiting for a slot */
+#define MAP_PEERS (CONFIG_NBL_MAP_PEERS > MAX_PEERS ? CONFIG_NBL_MAP_PEERS : MAX_PEERS)
+#define SWAP_KEEP_US (120LL * 1000000) /* a peer that got a slot on demand keeps it this long */
 #define CR_HEARD_MS 40000 /* a routing peer counts as connected if heard from within this */
 #define CR_PROBE_MS 15000 /* a routing peer quiet this long is probed (nbl_wg_probe()), */
 #define CR_PROBE_EVERY_MS 10000 /* at most this often: it answers within 10 s */
@@ -166,11 +171,15 @@ typedef struct {
     int64_t cr_probe_us; /* last probe as a routing peer (croutes_tick()) */
     bool lazy;           /* lazy connection by policy: starts idle, goes idle after
                             CONFIG_NBL_LAZY_INACTIVITY_MIN without data from the peer */
+    int64_t heard_us;    /* last offer or answer from the peer */
+    int64_t keep_until_us; /* got its slot on demand: not given up before this */
 } peer_t;
 
 static void peer_go_idle(peer_t *p);
 static void peer_wake(peer_t *p);
 static void lazy_wake_group(peer_t *p);
+static const nbl_nm_peer_t *map_by_key(const char *key);
+static peer_t *peer_swap_in(const nbl_nm_peer_t *np, const char *why);
 
 /* Signal connection, driven by sig_service() from the session loop. Callbacks only record
  * events; nothing blocks while the management connection has to answer keepalive pings. */
@@ -216,7 +225,11 @@ static struct {
     char sig_open_host[HOST_CAP];
     int sig_open_port;
 
-    peer_t peers[MAX_PEERS];
+    peer_t *peers;       /* MAX_PEERS entries, allocated by nbl_start() (PSRAM if there is some) */
+    nbl_nm_peer_t *map;  /* the last network map's peers (MAP_PEERS entries): in the table or waiting */
+    int n_map;
+    int map_logged;      /* waiting + not remembered, as last logged */
+    int64_t swap_warn_us; /* last "no slot" warning */
     nbl_meta_addrs_t meta_addrs; /* network addresses in the metadata management has (or gets now) */
     int64_t meta_check_us;       /* next look at the addresses (tick) */
     bool meta_inflight;          /* SyncMeta call open */
@@ -921,14 +934,23 @@ static void sig_on_msg(void *ctx, const uint8_t *msg, size_t len)
     memcpy(key, k, kl);
     key[kl] = 0;
     peer_t *p = peer_by_key(key);
-    if (!p) {
-        ESP_LOGD(TAG, "Ignoring signal from unknown peer %.8s", key);
-        return;
+    const nbl_nm_peer_t *waiting = NULL;
+    uint8_t shared[32];
+    if (p) {
+        memcpy(shared, p->shared, 32);
+    } else {
+        /* a peer of the network map without a slot: an offer gets it one */
+        uint8_t pub[32];
+        waiting = map_by_key(key);
+        if (!waiting || nbl_b64_dec(key, pub, sizeof(pub)) != 32 || nbl_box_precompute(shared, pub, C.priv) < 0) {
+            ESP_LOGD(TAG, "Ignoring signal from unknown peer %.8s", key);
+            return;
+        }
     }
     /* Decrypted in place: msg is the gRPC layer's own reassembly buffer, allocated for this one
      * message and freed right after the callback (nbl_grpc_rx_feed). */
     uint8_t *box = (uint8_t *)msg + (body - msg);
-    int n = nbl_box_open_inplace(box, bl, p->shared);
+    int n = nbl_box_open_inplace(box, bl, shared);
     char ver[32], relay[RELAY_ADDR_CAP], pl[200];
     nbl_pb_str_t va = {ver, sizeof(ver), false, false}, ra = {relay, sizeof(relay), false, false};
     nbl_pb_str_t pa = {pl, sizeof(pl), false, false};
@@ -949,6 +971,12 @@ static void sig_on_msg(void *ctx, const uint8_t *msg, size_t len)
         ESP_LOGW(TAG, "Unreadable signal message from %.8s", key);
         return;
     }
+    if (!p) {
+        if (b.type != signalexchange_Body_Type_OFFER || !(p = peer_swap_in(waiting, "it offers"))) {
+            ESP_LOGD(TAG, "Signal from waiting peer %.8s ignored (type %d)", key, (int)b.type);
+            return;
+        }
+    }
     switch (b.type) {
     case signalexchange_Body_Type_OFFER:
     case signalexchange_Body_Type_ANSWER:
@@ -966,6 +994,7 @@ static void sig_on_msg(void *ctx, const uint8_t *msg, size_t len)
         }
         memcpy(p->remote_relay, relay, sizeof(p->remote_relay));
         p->remote_known = true;
+        p->heard_us = esp_timer_get_time();
         if (p->idle) {
             ESP_LOGI(TAG, "Peer %.8s is active again", key);
             peer_wake(p);
@@ -1365,7 +1394,8 @@ static void lazy_tick(int64_t now)
     }
 }
 
-static void peer_add(const nbl_nm_peer_t *np)
+/* Adds a peer of the network map to a free table slot. NULL: no free slot, or an error. */
+static peer_t *peer_add(const nbl_nm_peer_t *np)
 {
     int idx = -1;
     for (int i = 0; i < MAX_PEERS; i++) {
@@ -1375,12 +1405,12 @@ static void peer_add(const nbl_nm_peer_t *np)
         }
     }
     if (idx < 0) {
-        return;
+        return NULL;
     }
     uint8_t pub[32];
     if (nbl_b64_dec(np->key, pub, sizeof(pub)) != 32) {
         ESP_LOGW(TAG, "Peer %.8s has an invalid key, skipped", np->key);
-        return;
+        return NULL;
     }
     peer_t *p = &C.peers[idx];
     memset(p, 0, sizeof(*p));
@@ -1391,20 +1421,159 @@ static void peer_add(const nbl_nm_peer_t *np)
     ice_new_creds(p);
     nbl_relay_id(p->key, p->relay_id);
     if (nbl_box_precompute(p->shared, p->pub, C.priv) < 0) {
-        return;
+        memset(p, 0, sizeof(*p));
+        return NULL;
     }
     p->used = true; /* set before wg_add: relay RX and WireGuard TX may use the entry right away */
     p->wg_slot = nbl_wg_add_peer(p->key, p->ip4, 32, idx + 1);
     if (p->wg_slot < 0) {
         ESP_LOGE(TAG, "Failed to add WireGuard peer %.8s", p->key);
         memset(p, 0, sizeof(*p));
-        return;
+        return NULL;
     }
     p->lazy = lazy_policy(np);
     p->idle = p->lazy; /* no offer until there is traffic, or the peer offers */
     char ipbuf[16];
     inet_ntop(AF_INET, &p->ip4, ipbuf, sizeof(ipbuf));
     ESP_LOGI(TAG, "Peer %.8s added (%s)%s", p->key, ipbuf, p->lazy ? ", lazy" : "");
+    return p;
+}
+
+/* ---------------- More peers than table slots ---------------- */
+
+static const nbl_nm_peer_t *map_by_key(const char *key)
+{
+    for (int i = 0; i < C.n_map; i++) {
+        if (!strcmp(C.map[i].key, key)) {
+            return &C.map[i];
+        }
+    }
+    return NULL;
+}
+
+static const nbl_nm_peer_t *map_by_ip(uint32_t ip4)
+{
+    for (int i = 0; i < C.n_map; i++) {
+        if (C.map[i].ip4 == ip4) {
+            return &C.map[i];
+        }
+    }
+    return NULL;
+}
+
+/* Table entry k is a routing peer of a route of the last network map */
+static bool peer_routes(int k)
+{
+#if CROUTES
+    for (int a = 0; a < C.n_cr; a++) {
+        if (C.cr[a].peer == k) {
+            return true;
+        }
+    }
+#else
+    (void)k;
+#endif
+    return false;
+}
+
+/* A waiting peer that asks for a connection (it offers, or this device sends to it) gets a
+ * slot: a free one, or that of a peer without a session (nbl_slot_pick()). Routing peers of
+ * routes and peers that got their slot this way less than SWAP_KEEP_US ago keep theirs. */
+static peer_t *peer_swap_in(const nbl_nm_peer_t *np, const char *why)
+{
+    nbl_slot_t *s = calloc(MAX_PEERS, sizeof(*s));
+    if (!s) {
+        return NULL;
+    }
+    int64_t now = esp_timer_get_time();
+    for (int i = 0; i < MAX_PEERS; i++) {
+        const peer_t *p = &C.peers[i];
+        if (!p->used) {
+            continue;
+        }
+        int64_t data_ms = now / 1000 - nbl_wg_peer_inactive_ms(p->wg_slot);
+        int64_t heard_ms = p->heard_us / 1000;
+        s[i] = (nbl_slot_t){.used = true, .up = p->up, .keep = now < p->keep_until_us || peer_routes(i),
+                            .idle = p->idle, .heard = p->remote_known,
+                            .active_ms = data_ms > heard_ms ? data_ms : heard_ms};
+    }
+    int v = nbl_slot_pick(s, MAX_PEERS);
+    free(s);
+    if (v < 0) {
+        if (now - C.swap_warn_us > 60LL * 1000000) {
+            C.swap_warn_us = now;
+            ESP_LOGW(TAG, "Peer %.8s waits (%s): every slot holds a connected or kept peer (CONFIG_NBL_MAX_PEERS)",
+                     np->key, why);
+        }
+        return NULL;
+    }
+    if (C.peers[v].used) {
+        ESP_LOGI(TAG, "Peer %.8s gives its slot to %.8s (%s)", C.peers[v].key, np->key, why);
+        peer_remove(&C.peers[v]);
+    }
+    peer_t *p = peer_add(np);
+    if (p) {
+        p->keep_until_us = now + SWAP_KEEP_US;
+    }
+    return p;
+}
+
+/* Is key the routing peer of a route (or domain route) in the network map? */
+static bool map_key_routes(const nbl_netmap_t *nm, const char *key)
+{
+#if CROUTES
+    for (int i = 0; i < nm->n_croutes; i++) {
+        if (!strcmp(nm->croutes[i].peer, key)) {
+            return true;
+        }
+    }
+#endif
+#if DROUTES
+    for (int i = 0; nm->droute_via_peer && i < nm->n_droutes; i++) {
+        if (!strcmp(nm->droutes[i].peer, key)) {
+            return true;
+        }
+    }
+#endif
+    (void)nm;
+    (void)key;
+    return false;
+}
+
+/* Free slots go to waiting peers: routing peers of routes first (they may also take the slot
+ * of a peer without a session), then permanent peers, then lazy ones, in the map's order. */
+static void peers_fill(const nbl_netmap_t *nm)
+{
+    int n = C.n_map;
+    uint8_t *prio = malloc((size_t)n + 1);
+    int *ord = malloc(((size_t)n + 1) * sizeof(int));
+    if (!prio || !ord) {
+        free(prio);
+        free(ord);
+        return;
+    }
+    for (int i = 0; i < n; i++) {
+        const nbl_nm_peer_t *np = &C.map[i];
+        prio[i] = peer_by_key(np->key)       ? 255
+                  : map_key_routes(nm, np->key) ? NBL_SLOT_PRIO_ROUTING
+                  : lazy_policy(np)          ? NBL_SLOT_PRIO_LAZY
+                                             : NBL_SLOT_PRIO_PERMANENT;
+    }
+    nbl_slot_order(prio, n, ord);
+    bool full = false;
+    for (int k = 0; k < n; k++) {
+        int i = ord[k];
+        if (prio[i] == 255) {
+            continue;
+        }
+        if (prio[i] == NBL_SLOT_PRIO_ROUTING) {
+            peer_swap_in(&C.map[i], "routing peer");
+        } else if (full || !peer_add(&C.map[i])) {
+            full = true;
+        }
+    }
+    free(prio);
+    free(ord);
 }
 
 /* The overlay address of a known peer changed: its WireGuard peer is re-added with the new
@@ -1859,15 +2028,9 @@ static void apply_map(const nbl_netmap_t *nm)
             }
         }
     }
-    for (int j = 0; j < nm->n_peers; j++) {
-        if (!peer_by_key(nm->peers[j].key)) {
-            peer_add(&nm->peers[j]);
-        }
-    }
-    int usable = nm->peers_total - nm->peers_unusable;
-    if (usable > MAX_PEERS) {
-        ESP_LOGW(TAG, "%d peers in the network map, only %d supported (CONFIG_NBL_MAX_PEERS)", usable, MAX_PEERS);
-    }
+    memcpy(C.map, nm->peers, (size_t)nm->n_peers * sizeof(*C.map));
+    C.n_map = nm->n_peers;
+    peers_fill(nm);
     if (nm->peers_unusable) {
         ESP_LOGW(TAG, "%d peer(s) without a valid key or IPv4 address skipped", nm->peers_unusable);
     }
@@ -1876,6 +2039,16 @@ static void apply_map(const nbl_netmap_t *nm)
         n += C.peers[i].used;
     }
     C.st.peers = n;
+    C.st.peers_waiting = C.n_map - n;
+    int usable = nm->peers_total - nm->peers_unusable, lost = usable - C.n_map;
+    if (C.st.peers_waiting + lost != C.map_logged) {
+        C.map_logged = C.st.peers_waiting + lost;
+        if (C.map_logged) {
+            ESP_LOGW(TAG, "%d peers in the network map: %d in the table (CONFIG_NBL_MAX_PEERS), %d waiting for a "
+                          "slot, %d not remembered (CONFIG_NBL_MAP_PEERS)",
+                     usable, n, C.st.peers_waiting, lost);
+        }
+    }
 
     acl_apply(nm->rules, nm->n_rules);
     routes_apply(nm);
@@ -2113,7 +2286,7 @@ static void servers_publish(const nbl_netmap_t *nm)
 static void apply_sync(const uint8_t *pt, size_t len)
 {
     nbl_netmap_t *nm = calloc(1, sizeof(*nm));
-    nbl_nm_peer_t *peers = calloc(MAX_PEERS, sizeof(*peers));
+    nbl_nm_peer_t *peers = heap_caps_calloc_prefer(MAP_PEERS, sizeof(*peers), 2, MALLOC_CAP_SPIRAM, MALLOC_CAP_8BIT);
     nbl_acl_rule_t *rules = calloc(CONFIG_NBL_MAX_RULES, sizeof(*rules));
     nbl_acl_rule_t *route_rules = MAX_ROUTE_RULES ? calloc(MAX_ROUTE_RULES, sizeof(*route_rules)) : NULL;
 #if CONFIG_NBL_DNS
@@ -2128,7 +2301,7 @@ static void apply_sync(const uint8_t *pt, size_t len)
         goto done;
     }
     nm->peers = peers;
-    nm->max_peers = MAX_PEERS;
+    nm->max_peers = MAP_PEERS;
     nm->rules = rules;
     nm->max_rules = CONFIG_NBL_MAX_RULES;
     nm->route_rules = route_rules;
@@ -2345,6 +2518,14 @@ static void tick(void)
 #if CONFIG_NBL_META_DETAILS
     meta_service(now);
 #endif
+    uint32_t missed = nbl_wg_take_missed();
+    const nbl_nm_peer_t *wp = missed ? map_by_ip(missed) : NULL;
+    if (wp && !peer_by_key(wp->key)) {
+        peer_t *np = peer_swap_in(wp, "traffic for it");
+        if (np) {
+            peer_wake(np); /* offer now, lazy or not */
+        }
+    }
 
     bool relay = nbl_relay_up();
     char inst[RELAY_ADDR_CAP + 1] = "";
@@ -2690,6 +2871,16 @@ esp_err_t nbl_start(const nbl_config_t *cfg)
     }
     if (parse_url(C.mgmt_url, C.mgmt_host, sizeof(C.mgmt_host), &C.mgmt_port) < 0) {
         return ESP_ERR_INVALID_ARG;
+    }
+    /* the peer tables, in PSRAM if there is some (about 0.4 KB and 0.05 KB per entry) */
+    C.peers = heap_caps_calloc_prefer(MAX_PEERS, sizeof(peer_t), 2, MALLOC_CAP_SPIRAM, MALLOC_CAP_8BIT);
+    C.map = heap_caps_calloc_prefer(MAP_PEERS, sizeof(nbl_nm_peer_t), 2, MALLOC_CAP_SPIRAM, MALLOC_CAP_8BIT);
+    if (!C.peers || !C.map) {
+        free(C.peers);
+        free(C.map);
+        C.peers = NULL;
+        C.map = NULL;
+        return ESP_ERR_NO_MEM;
     }
     int created = 0;
     esp_err_t e = nbl_keys_load_or_create(C.priv, C.pub, &created);
