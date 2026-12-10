@@ -79,6 +79,10 @@ relay connection drops.
 - SSO only with the device flow (a code confirmed on another device), see
   [SSO login](#sso-login); no browser login on the device itself.
 - Inbound filtering only; outbound traffic is not filtered.
+- No traffic events (flow logs). The official client reports each connection to a flow receiver
+  when management sends `FlowConfig`, which only NetBird Cloud does: self-hosted management
+  (0.85) never sends it, see [PROTOCOL-NOTES](docs/PROTOCOL-NOTES.md#traffic-events-flow-logs).
+  The device's [events](#events) and [debug bundles](#remote-jobs-debug-bundles) work on both.
 - At most `CONFIG_NBL_MAX_PEERS` connections at a time (default 4, up to 250); further peers of
   the network map wait for a slot, see [More peers than slots](#more-peers-than-slots).
 
@@ -493,7 +497,7 @@ the choices at boot, made before any peer is connected, are not reported. The ex
 
 Not produced: the official client's events for features netbird-lite does not have (exit
 nodes, network selection, MDM, updates, posture certificates, session deadline) and
-traffic events (flow logs).
+traffic events (flow logs, NetBird Cloud only).
 
 ## NetBird names
 

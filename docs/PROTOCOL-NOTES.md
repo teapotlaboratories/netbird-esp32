@@ -579,6 +579,27 @@ Not ported: panic, session deadline, MDM, network selection, updater and posture
 events. netbird-lite adds connection events (connected, disconnected, login rejected, SSO
 required, signal, relay, offline reboot) and remote job results under its own messages.
 
+## Traffic events (flow logs)
+
+Not implemented, because only NetBird Cloud uses them:
+
+- Protocol (`flow/proto/flow.proto`): `FlowService.Events(stream FlowEvent) returns (stream
+  FlowEventAck)`, gRPC to `FlowConfig.url` with `authorization: Bearer <signature>.<payload>`
+  from `FlowConfig.tokenSignature`/`tokenPayload`. A `FlowEvent` carries an event ID, the
+  sender's public key and `FlowFields` (flow ID, START/END/DROP, rule ID, direction, protocol,
+  addresses, ports or ICMP type, packet and byte counters when `counters` is set); the receiver
+  acks each event ID, the client resends unacked ones every `interval`.
+- Client (`client/internal/netflow/`): a connection tracker feeds a store; the manager starts
+  when `NetbirdConfig.flow.enabled` arrives and stops when it is gone.
+- Management (`ToNetbirdConfig` in `management/internals/shared/grpc/conversion.go`) fills
+  stuns, turns, signal, relay and metrics, never `flow`, and the account's traffic-log settings
+  (`ExtraSettings.Flow*`) are `gorm:"-"`, not stored: the dashboard switch and the receiver are
+  parts of NetBird Cloud that are not in the open-source server.
+
+netbird-lite ignores `NetbirdConfig.flow` (field 5, not in `nbl_mgmt.proto`). Building it would
+mean a gRPC client for a second server, connection tracking for outbound traffic too, and about
+10-15 KB of flash, testable only against NetBird Cloud.
+
 ## DNS (NetworkMap.DNSConfig)
 
 - `DNSConfig` (field 6 of `NetworkMap`): `ServiceEnable`, `NameServerGroups`, `CustomZones`. The
