@@ -638,6 +638,12 @@ $ curl -H "Authorization: Bearer $TOKEN" --data-binary "$TARGET_TOKEN" http://<d
 token stored
 ```
 
+hawkBit is an addition: a manual upload (`POST /ota`) and a pull from a URL keep working next to
+it, with the same checks, trial and rollback. One update runs at a time; the other way gets
+"another update is running" (the example: 409) and can be repeated. An assignment that is open
+in hawkBit is still installed at the next poll, also over a version uploaded by hand: to keep
+that one, cancel the assignment or assign nothing to the device.
+
 Reach hawkBit over HTTPS, or over NetBird (put the server on a NetBird peer): with plain HTTP on
 a shared network the token can be read. Use signed images in any case: whoever controls the
 server or its artifact store could otherwise install anything.
