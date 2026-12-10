@@ -151,6 +151,9 @@ static const char *json_string(const char *p, const char *e, char *out, size_t c
                 return NULL;
             }
         }
+        if (c < 0x20 || c == 0x7f) {
+            c = '?'; /* an escaped control character (\n, \u001b): not into logs or URLs */
+        }
         if (out && !over) {
             if (o + 1 >= cap) {
                 over = true;
@@ -268,6 +271,9 @@ int nbl_json_int(const char *js, size_t n, const char *key, long *v)
         }
         r = r * 10 + (*p - '0');
     }
+    if (p < e && (*p == '.' || *p == 'e' || *p == 'E')) {
+        return -1; /* 5.9e3 is not 5: the caller's default instead */
+    }
     *v = r;
     return 0;
 }
@@ -303,10 +309,12 @@ static bool hdr_is(const char *line, const char *le, const char *name)
     return true;
 }
 
-int nbl_http_response(char *buf, size_t n, char **body, size_t *blen)
+/* The status line and the headers: the status, the end of the headers (*he: the "\r\n\r\n"),
+ * Content-Length (-1: none) and chunked. -1: not (yet) a complete head, or malformed. */
+static int http_head(const char *buf, size_t n, const char **he_out, long *clen_out, bool *chunked_out)
 {
     const char *e = buf + n;
-    if (n < 12 || memcmp(buf, "HTTP/1.", 7) != 0 || buf[8] != ' ') {
+    if (n < 13 || memcmp(buf, "HTTP/1.", 7) != 0 || buf[8] != ' ') {
         return -1;
     }
     int status = 0;
@@ -315,6 +323,9 @@ int nbl_http_response(char *buf, size_t n, char **body, size_t *blen)
             return -1;
         }
         status = status * 10 + (buf[i] - '0');
+    }
+    if (buf[12] != ' ' && buf[12] != '\r') {
+        return -1; /* "HTTP/1.1 2000" */
     }
     const char *he = find(buf, e, "\r\n\r\n");
     if (!he) {
@@ -329,22 +340,86 @@ int nbl_http_response(char *buf, size_t n, char **body, size_t *blen)
         }
         if (hdr_is(ls, le, "content-length:")) {
             const char *q = ls + 15;
-            while (q < le && *q == ' ') {
+            while (q < le && (*q == ' ' || *q == '\t')) {
                 q++;
             }
-            clen = 0;
-            for (; q < le && *q >= '0' && *q <= '9'; q++) {
-                if (clen > 10000000L) {
+            long v = 0;
+            int digits = 0;
+            for (; q < le && *q >= '0' && *q <= '9'; q++, digits++) {
+                if (v > 10000000L) {
                     return -1;
                 }
-                clen = clen * 10 + (*q - '0');
+                v = v * 10 + (*q - '0');
             }
+            while (q < le && (*q == ' ' || *q == '\t')) {
+                q++;
+            }
+            if (!digits || q != le || (clen >= 0 && clen != v)) {
+                return -1; /* "-5", junk, or two that differ (RFC 9112 6.3) */
+            }
+            clen = v;
         } else if (hdr_is(ls, le, "transfer-encoding:") && find(ls, le, "chunked")) {
             chunked = true;
         }
         if (le >= he) {
             break;
         }
+    }
+    *he_out = he;
+    *clen_out = clen;
+    *chunked_out = chunked;
+    return status;
+}
+
+bool nbl_http_complete(const char *buf, size_t n)
+{
+    const char *he, *e = buf + n;
+    long clen;
+    bool chunked;
+    int status = http_head(buf, n, &he, &clen, &chunked);
+    if (status < 0) {
+        return false;
+    }
+    const char *r = he + 4;
+    if (status == 204 || status == 304 || (status >= 100 && status < 200)) {
+        return true; /* no body */
+    }
+    if (chunked) {
+        for (;;) {
+            size_t sz = 0;
+            int digits = 0;
+            for (; r < e && hexval(*r) >= 0; r++, digits++) {
+                if (sz > 0x1000000) {
+                    return true; /* malformed: nothing more to wait for */
+                }
+                sz = sz << 4 | (size_t)hexval(*r);
+            }
+            const char *crlf = find(r, e, "\r\n");
+            if (!digits || !crlf) {
+                return false;
+            }
+            r = crlf + 2;
+            if (sz == 0) {
+                return true; /* trailers, if any, are not needed */
+            }
+            if ((size_t)(e - r) < sz + 2) {
+                return false;
+            }
+            r += sz + 2;
+        }
+    }
+    return clen >= 0 && (size_t)(e - r) >= (size_t)clen; /* neither: until the server closes */
+}
+
+int nbl_http_response(char *buf, size_t n, char **body, size_t *blen)
+{
+    const char *e = buf + n;
+    const char *he;
+    long clen;
+    bool chunked;
+    int status = http_head(buf, n, &he, &clen, &chunked);
+    if (status < 0) {
+        return -1;
     }
     char *b = (char *)he + 4;
     if (chunked) {
@@ -409,7 +484,8 @@ int nbl_sso_parse_code(const char *js, size_t n, nbl_sso_code_t *c)
     }
     /* RFC 8628 3.5: at least the provider's interval; 5 s if it gives none */
     c->interval_s = nbl_json_int(js, n, "interval", &v) == 0 && v >= 1 ? (int)(v < 600 ? v : 600) : 5;
-    c->expires_s = nbl_json_int(js, n, "expires_in", &v) == 0 && v >= 30 && v <= 86400 ? (int)v : 600;
+    /* a short lifetime stays short (the code expires at the provider all the same) */
+    c->expires_s = nbl_json_int(js, n, "expires_in", &v) == 0 && v >= 1 ? (int)(v < 86400 ? v : 86400) : 600;
     return 0;
 }
 

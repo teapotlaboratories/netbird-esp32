@@ -101,9 +101,14 @@ int nbl_https(const char *method, const char *url, const char *hdrs, const char 
             break; /* closed (Connection: close) or failed: the parser decides */
         }
         n += (size_t)r;
+        if (nbl_http_complete(resp, n)) {
+            break; /* also when the server keeps the connection open after all */
+        }
     }
     resp[n] = 0;
-    status = nbl_http_response(resp, n, rbody, rblen);
+    /* a full buffer and no end in sight: cut off, even if it parses (no Content-Length) */
+    bool cut = n + 1 >= cap && !nbl_http_complete(resp, n);
+    status = cut ? -1 : nbl_http_response(resp, n, rbody, rblen);
     if (status < 0 && n + 1 >= cap && n >= 12 && !memcmp(resp, "HTTP/1.", 7) && resp[8] == ' ') {
         /* an answer longer than resp (an error page): its status still says what happened */
         int code = 0;

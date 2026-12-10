@@ -106,6 +106,9 @@ All notable changes to this project are documented here. The format follows
 
 ### Fixed
 
+- HTTPS requests (SSO, debug bundle uploads) waited for the server to close the connection, up to
+  30 s, even when the answer was complete; they stop at its end now. An answer cut off by the
+  buffer is no longer taken as whole when it has no Content-Length.
 - A new network address was not sent to management when the metadata could not be built (no
   memory) at that moment; and a refused SyncMeta was repeated every 30 s, now it backs off to
   10 min.

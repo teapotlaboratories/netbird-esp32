@@ -73,6 +73,47 @@ static void test_json(void)
     CHECK(nbl_json_int("{\"a\":99999999999}", 17, "a", &v) == -1);
 }
 
+static void test_strict(void)
+{
+    char *b;
+    size_t bl;
+    char r1[] = "HTTP/1.1 2000 OK\r\n\r\n";
+    CHECK(nbl_http_response(r1, strlen(r1), &b, &bl) == -1);
+    char r2[] = "HTTP/1.1 200 OK\r\nContent-Length: -5\r\n\r\nabc";
+    CHECK(nbl_http_response(r2, strlen(r2), &b, &bl) == -1);
+    char r3[] = "HTTP/1.1 200 OK\r\nContent-Length: 3\r\nContent-Length: 2\r\n\r\nabc";
+    CHECK(nbl_http_response(r3, strlen(r3), &b, &bl) == -1);
+    char r4[] = "HTTP/1.1 200 OK\r\nContent-Length: 3\r\ncontent-length:3 \r\n\r\nabc";
+    CHECK(nbl_http_response(r4, strlen(r4), &b, &bl) == 200 && bl == 3); /* the same twice */
+    char r5[] = "HTTP/1.1 200\r\n\r\nx";
+    CHECK(nbl_http_response(r5, strlen(r5), &b, &bl) == 200); /* no reason phrase */
+    long v;
+    const char *j1 = "{\"interval\":5.9e3,\"expires_in\":12}";
+    CHECK(nbl_json_int(j1, strlen(j1), "interval", &v) == -1);
+    char o[32];
+    const char *j2 = "{\"error\":\"bad\\u001b[31m\\nx\"}";
+    CHECK(nbl_json_str(j2, strlen(j2), "error", o, sizeof(o)) == 0 && !strcmp(o, "bad?[31m?x"));
+    nbl_sso_code_t c;
+    const char *j3 = "{\"device_code\":\"d\",\"user_code\":\"U\",\"verification_uri\":\"https://a\",\"expires_in\":12}";
+    CHECK(nbl_sso_parse_code(j3, strlen(j3), &c) == 0 && c.expires_s == 12);
+}
+
+static void test_http_complete(void)
+{
+    const char *cl = "HTTP/1.1 200 OK\r\nContent-Length: 7\r\n\r\n{\"a\":1}";
+    CHECK(nbl_http_complete(cl, strlen(cl)));
+    CHECK(!nbl_http_complete(cl, strlen(cl) - 1)); /* body short */
+    CHECK(!nbl_http_complete(cl, 20));             /* head incomplete */
+    const char *ch = "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n3\r\nabc\r\n0\r\n\r\n";
+    CHECK(nbl_http_complete(ch, strlen(ch)));
+    CHECK(!nbl_http_complete(ch, strlen(ch) - 7)); /* before the last chunk */
+    const char *nc = "HTTP/1.1 200 OK\r\n\r\nuntil close";
+    CHECK(!nbl_http_complete(nc, strlen(nc)));
+    const char *nb = "HTTP/1.1 204 No Content\r\n\r\n";
+    CHECK(nbl_http_complete(nb, strlen(nb)));
+    CHECK(!nbl_http_complete("garbage", 7));
+}
+
 static void test_http(void)
 {
     char r1[] = "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\ncontent-length: 7\r\n\r\n{\"a\":1}trailing";
@@ -154,6 +195,8 @@ int main(void)
     test_form();
     test_json();
     test_http();
+    test_http_complete();
+    test_strict();
     test_oauth();
     if (fails) {
         printf("test_sso: %d of %d checks FAILED\n", fails, checks);

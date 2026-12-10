@@ -55,6 +55,11 @@ int nbl_json_int(const char *js, size_t n, const char *key, long *v);
  *  or -1 (malformed or incomplete). */
 int nbl_http_response(char *buf, size_t n, char **body, size_t *blen);
 
+/** True once buf holds a whole answer: its head and a body as long as Content-Length says, or a
+ *  chunked body up to the last chunk (or a status without a body). False while more is needed,
+ *  also for an answer with neither (it ends when the server closes). */
+bool nbl_http_complete(const char *buf, size_t n);
+
 /** The device authorization answer (RFC 8628 3.2). Returns 0, or -1 if a required member is
  *  missing or too long. */
 int nbl_sso_parse_code(const char *js, size_t n, nbl_sso_code_t *c);
