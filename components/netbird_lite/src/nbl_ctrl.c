@@ -243,14 +243,18 @@ static struct {
     int64_t meta_check_us;       /* next look at the addresses (tick) */
     bool meta_inflight;          /* SyncMeta call open */
     bool meta_resend;            /* the last SyncMeta failed */
+    uint8_t meta_fails;          /* SyncMeta failures in a row: the retry backs off */
     /* remote jobs: the Job stream, a refusal to send, the job in progress */
     nbl_stream_t *job_s;
     uint32_t job_gen;            /* counts the Job streams: a result goes only to the stream it came on */
     bool job_unsupported;        /* management answered UNIMPLEMENTED: not again this session */
     int64_t job_next_us, job_retry_us, job_open_us;
-    uint8_t job_refuse_id[64];
-    size_t job_refuse_len;       /* > 0: send a refusal with job_refuse as the reason */
-    const char *job_refuse;
+    struct {                     /* refusals to send (jobs that arrive together) */
+        uint8_t id[64];
+        size_t len;
+        const char *why;
+    } job_refuse[4];
+    int n_job_refuse;
     struct {
         enum { JOB_NONE, JOB_WAIT, JOB_UPLOAD } state;
         uint8_t id[64];
@@ -2634,6 +2638,8 @@ static int mgmt_start_sync(void)
 #if CONFIG_NBL_META_DETAILS
 /* New network addresses during a session (DHCP, another access point): SyncMeta, as the
  * official client sends new metadata. Management stores it and tells the other peers. */
+#define META_RETRY_MAX_US (600LL * 1000000)
+
 static void meta_on_close(void *ctx, int st, const char *gm, uint32_t err)
 {
     (void)ctx;
@@ -2641,8 +2647,14 @@ static void meta_on_close(void *ctx, int st, const char *gm, uint32_t err)
     C.meta_inflight = false;
     C.meta_resend = st != 0;
     if (st != 0) {
+        /* 30 s, 1, 2, 4, 8 min, then every 10 min: a management that refuses it is not asked
+         * every 30 s */
+        int64_t wait = META_CHECK_US << (C.meta_fails < 5 ? C.meta_fails : 5);
+        C.meta_fails += C.meta_fails < 255;
+        C.meta_check_us = esp_timer_get_time() + (wait < META_RETRY_MAX_US ? wait : META_RETRY_MAX_US);
         ESP_LOGW(TAG, "SyncMeta failed (grpc %d): %s", st, gm ? gm : "");
     } else {
+        C.meta_fails = 0;
         ESP_LOGI(TAG, "Metadata updated at management");
     }
 }
@@ -2665,6 +2677,7 @@ static void meta_service(int64_t now)
     size_t el;
     uint8_t *env = meta_envelope(&el); /* collects them again into C.meta_addrs */
     if (!env) {
+        C.meta_resend = true; /* C.meta_addrs has the new ones already: not lost, next check */
         return;
     }
     nbl_stream_cb_t cb = {.on_close = meta_on_close};
@@ -2702,7 +2715,7 @@ static void job_on_close(void *ctx, int st, const char *gm, uint32_t err)
     if (C.job.state == JOB_WAIT) {
         C.job.state = JOB_NONE; /* management fails a pending job when its stream ends */
     }
-    C.job_refuse_len = 0;
+    C.n_job_refuse = 0;
     if (st == 12) { /* UNIMPLEMENTED */
         C.job_unsupported = true;
         ESP_LOGW(TAG, "Management does not support remote jobs (older than 0.64.0)");
@@ -2777,9 +2790,14 @@ static void job_on_msg(void *ctx, const uint8_t *msg, size_t len)
         nbl_event_post(NBL_EVT_REMOTE_JOB_FAILED, NULL, "job=%s reason=%s",
                        rq.which_workload_parameters == management_JobRequest_bundle_tag ? "debug_bundle" : "other",
                        refuse);
-        memcpy(C.job_refuse_id, rq.ID.bytes, rq.ID.size);
-        C.job_refuse_len = rq.ID.size;
-        C.job_refuse = refuse;
+        if (C.n_job_refuse < (int)(sizeof(C.job_refuse) / sizeof(C.job_refuse[0])) &&
+            rq.ID.size <= sizeof(C.job_refuse[0].id)) {
+            memcpy(C.job_refuse[C.n_job_refuse].id, rq.ID.bytes, rq.ID.size);
+            C.job_refuse[C.n_job_refuse].len = rq.ID.size;
+            C.job_refuse[C.n_job_refuse++].why = refuse;
+        } else {
+            ESP_LOGW(TAG, "Too many jobs at once: management marks this one failed when it times out");
+        }
         return;
     }
 #if CONFIG_NBL_REMOTE_JOBS
@@ -3270,9 +3288,11 @@ static void job_service(int64_t now)
     if (!C.job_s && !C.job_unsupported && C.synced && now >= C.job_next_us && nbl_h2_free_streams(C.mgmt) > 1) {
         job_open(now);
     }
-    if (C.job_refuse_len && C.job_s) {
-        job_answer(C.job_refuse_id, C.job_refuse_len, false, C.job_refuse, NULL);
-        C.job_refuse_len = 0;
+    for (int i = 0; C.job_s && i < C.n_job_refuse; i++) {
+        job_answer(C.job_refuse[i].id, C.job_refuse[i].len, false, C.job_refuse[i].why, NULL);
+    }
+    if (C.job_s) {
+        C.n_job_refuse = 0;
     }
 #if CONFIG_NBL_REMOTE_JOBS
     if (C.job.state == JOB_WAIT && now >= C.job.run_at_us) {
@@ -3491,7 +3511,7 @@ static bool session(void)
     C.job_unsupported = false;
     C.job_next_us = 0;
     C.job_retry_us = JOB_RETRY_MIN_US;
-    C.job_refuse_len = 0;
+    C.n_job_refuse = 0;
     set_state(NBL_CONNECTING);
     C.mgmt = nbl_h2_open(C.mgmt_host, C.mgmt_port, 15000);
     if (!C.mgmt) {

@@ -106,6 +106,9 @@ All notable changes to this project are documented here. The format follows
 
 ### Fixed
 
+- A new network address was not sent to management when the metadata could not be built (no
+  memory) at that moment; and a refused SyncMeta was repeated every 30 s, now it backs off to
+  10 min.
 - Debug bundles: anonymization left the domains of served domain routes, all but one domain of
   a route with several, the DNS search and match domains, other peers' names, IPv6 addresses and
   the Wi-Fi network name readable; they are replaced now as the official client does (IPv6 with
