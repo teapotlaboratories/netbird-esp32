@@ -1033,7 +1033,9 @@ static void sig_on_msg(void *ctx, const uint8_t *msg, size_t len)
         return;
     }
     if (!p) {
-        if (b.type != signalexchange_Body_Type_OFFER || !(p = peer_swap_in(waiting, "it offers"))) {
+        /* only an OFFER that can be answered (a relay address) takes another peer's slot */
+        if (b.type != signalexchange_Body_Type_OFFER || ra.bad || !relay[0] ||
+            !(p = peer_swap_in(waiting, "it offers"))) {
             ESP_LOGD(TAG, "Signal from waiting peer %.8s ignored (type %d)", key, (int)b.type);
             return;
         }
@@ -1427,7 +1429,8 @@ static void lazy_tick(int64_t now)
         return;
     }
     C.lazy_check_us = now;
-    bool inactive[MAX_PEERS] = {0};
+    static bool inactive[MAX_PEERS]; /* control task only; off its stack (MAX_PEERS up to 250) */
+    memset(inactive, 0, sizeof(inactive));
     for (int i = 0; i < MAX_PEERS; i++) {
         peer_t *p = &C.peers[i];
         inactive[i] = p->used && p->lazy && !p->idle && nbl_wg_peer_inactive_ms(p->wg_slot) > LAZY_INACTIVE_MS;
@@ -1966,8 +1969,12 @@ static void croutes_tick(int64_t now_us)
      * peer that went away loses its networks within about 40 s. An idle peer may send nothing
      * (WireGuard skips its keepalive while ours arrive), so a quiet one is probed. Only peers
      * that route something. */
-    nbl_cr_peer_t ps[MAX_PEERS] = {0};
-    bool seen[MAX_PEERS] = {0};
+    /* control task only (also through peer_go_idle() in the signal callback, which never runs
+     * inside croutes_tick()); off its stack: MAX_PEERS can be 250 */
+    static nbl_cr_peer_t ps[MAX_PEERS];
+    static bool seen[MAX_PEERS];
+    memset(ps, 0, sizeof(ps));
+    memset(seen, 0, sizeof(seen));
     for (int i = 0; i < C.n_cr; i++) {
         int k = C.cr[i].peer;
         if (k < 0 || seen[k] || !C.peers[k].used || !C.peers[k].up) {
@@ -3384,6 +3391,12 @@ static void tick(void)
         used++;
         p->up = nbl_wg_peer_up(p->wg_slot);
         up += p->up;
+        if (p->up && p->idle) {
+            /* the remote handshook all the same (it did not get GO_IDLE, or knows the
+             * endpoint): active again, or it would never be idled, offered or relayed */
+            ESP_LOGI(TAG, "Idle peer %.8s connected, active again", p->key);
+            peer_wake(p);
+        }
         if (relay && p->remote_known && !p->idle) {
             update_relay(p, inst); /* also while up: keeps a foreign relay open */
         }
@@ -3728,6 +3741,16 @@ static void ctrl_task(void *arg)
 
 /* ============================== API ============================== */
 
+/* A start that failed after the tables were allocated: a later nbl_start() clears C. */
+static void start_free(void)
+{
+    free(C.peers);
+    free(C.map);
+    C.peers = NULL;
+    C.map = NULL;
+    memset(C.priv, 0, sizeof(C.priv));
+}
+
 esp_err_t nbl_start(const nbl_config_t *cfg)
 {
     if (s_started) {
@@ -3778,6 +3801,7 @@ esp_err_t nbl_start(const nbl_config_t *cfg)
                  esp_err_to_name(e));
         ESP_LOGE(TAG, "%s", C.st.last_error);
         set_state(NBL_FATAL);
+        start_free();
         return e;
     }
     nbl_b64_enc(C.pub, 32, C.pub_b64, sizeof(C.pub_b64));
@@ -3797,6 +3821,7 @@ esp_err_t nbl_start(const nbl_config_t *cfg)
 
     C.sig_q = xQueueCreate(1, sizeof(nbl_h2_t *));
     if (!C.sig_q) {
+        start_free();
         return ESP_ERR_NO_MEM;
     }
 #if CONFIG_NBL_DNS
@@ -3804,6 +3829,7 @@ esp_err_t nbl_start(const nbl_config_t *cfg)
 #endif
     if (nbl_wg_init(C.priv, wg_tx) != ESP_OK) {
         vQueueDelete(C.sig_q);
+        start_free();
         return ESP_FAIL;
     }
 #if CONFIG_NBL_ACL_ENFORCE
@@ -3814,6 +3840,7 @@ esp_err_t nbl_start(const nbl_config_t *cfg)
     e = nbl_relay_start(relay_rx);
     if (e != ESP_OK) {
         vQueueDelete(C.sig_q);
+        start_free();
         return e;
     }
     s_started = true; /* the relay task runs: there is no second start from here on */

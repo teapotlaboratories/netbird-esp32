@@ -128,7 +128,8 @@ static _Atomic uint32_t s_wanted[(WIREGUARD_MAX_PEERS + 31) / 32];
 /* Output to a NetBird address without a WireGuard peer (a peer waiting for a table slot), for
  * the control task; 0 = none */
 static _Atomic uint32_t s_missed;
-/* Lazy connections: when a data packet last arrived from each slot (wireguard_sys_now(), ms) */
+/* Lazy connections: when a data packet last arrived from each slot, in now_s() seconds (milliseconds
+ * wrapped after 49.7 days, and a long-idle peer looked recently active) */
 static volatile uint32_t s_last_data[WIREGUARD_MAX_PEERS];
 _Static_assert(WIREGUARD_MAX_PEERS < 255, "wireguard-lwip numbers its peers with u8_t, 0xff = none");
 
@@ -252,7 +253,7 @@ void nbl_wg_rx_data(struct wireguard_device *device, struct wireguard_peer *peer
             return;
         }
     }
-    s_last_data[slot] = wireguard_sys_now();
+    s_last_data[slot] = now_s();
 }
 
 int32_t nbl_wg_peer_inactive_ms(int slot)
@@ -260,14 +261,14 @@ int32_t nbl_wg_peer_inactive_ms(int slot)
     if (slot < 0 || slot >= WIREGUARD_MAX_PEERS) {
         return -1;
     }
-    uint32_t d = wireguard_sys_now() - s_last_data[slot];
-    return d > INT32_MAX ? INT32_MAX : (int32_t)d;
+    uint32_t d = now_s() - s_last_data[slot];
+    return d > INT32_MAX / 1000 ? INT32_MAX : (int32_t)(d * 1000);
 }
 
 void nbl_wg_peer_mark_active(int slot)
 {
     if (slot >= 0 && slot < WIREGUARD_MAX_PEERS) {
-        s_last_data[slot] = wireguard_sys_now();
+        s_last_data[slot] = now_s();
     }
 }
 
@@ -1056,7 +1057,7 @@ static void add_peer_cb(void *a)
             s_slot_mask[idx] = m ? m : 0xffffffffu; /* a 0/0 peer is not used here */
             s_slot_ip[idx] = x->ip & s_slot_mask[idx];
             wanted_set(idx, false);
-            s_last_data[idx] = wireguard_sys_now(); /* a new peer counts as active from now */
+            s_last_data[idx] = now_s(); /* a new peer counts as active from now */
         }
     }
 }
