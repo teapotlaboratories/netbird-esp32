@@ -289,12 +289,33 @@ message NetworkMap {
   bool routesFirewallRulesIsEmpty = 11;
 }
 
+// google.protobuf.Timestamp: the same fields, so the same wire format.
+message Timestamp {
+  int64 seconds = 1;
+  int32 nanos = 2;
+}
+
+// sessionExpiresAt (v0.85.0): the SSO login's deadline. Not set: no news, the last one stays;
+// seconds = nanos = 0: none (expiry off, or not an SSO peer); otherwise the deadline in UTC.
 message SyncResponse {
   NetbirdConfig netbirdConfig = 1;
   NetworkMap NetworkMap = 5;
+  Timestamp sessionExpiresAt = 7;
 }
 
 message LoginResponse {
   NetbirdConfig netbirdConfig = 1;
   PeerConfig peerConfig = 2;
+  Timestamp sessionExpiresAt = 4;
+}
+
+// ExtendAuthSession (v0.85.0): a new token from the peer's user moves the deadline, the session
+// stays up.
+message ExtendAuthSessionRequest {
+  string jwtToken = 1;
+  PeerSystemMeta meta = 2;
+}
+
+message ExtendAuthSessionResponse {
+  Timestamp sessionExpiresAt = 1;
 }

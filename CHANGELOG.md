@@ -8,6 +8,12 @@ All notable changes to this project are documented here. The format follows
 
 ### Added
 
+- SSO login expiry: the device reads the login's deadline that management 0.85.0 and newer send
+  (`nbl_status_t.sso_expires`), warns `CONFIG_NBL_SSO_WARN_H` hours before it and renews the login
+  `CONFIG_NBL_SSO_RENEW_MIN` minutes before it while the tunnel still works: a person confirms a
+  new code and `ExtendAuthSession` moves the deadline without a reconnect. `nbl_sso_renew()` starts
+  a renewal at once (the example: `POST /sso/renew`). Events `NBL_EVT_SSO_EXPIRING`,
+  `NBL_EVT_SSO_RENEWED`, `NBL_EVT_SSO_RENEW_FAILED`.
 - Firmware updates (`CONFIG_NBL_OTA`): `nbl_ota_begin/write/finish()` install an image the
   application received, `nbl_ota_check()` and `CONFIG_NBL_OTA_URL` pull one from a URL (only its
   first bytes when the version did not change). A new firmware runs on trial and is rolled back

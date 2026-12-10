@@ -122,6 +122,9 @@ typedef struct {
     bool config_too_long;   /* the signal URI or a relay token part did not fit and was ignored */
     bool has_config;        /* a NetbirdConfig was present (STUN servers below are its whole list) */
     char stun_uri[NBL_NM_URI_CAP]; /* first UDP "stun:" URI, "" if none */
+    bool has_session;       /* sessionExpiresAt present (v0.85.0): the SSO login's deadline */
+    int64_t session_s;      /* its seconds (0 with session_ns 0: no deadline) */
+    int32_t session_ns;
 
     /* NetworkMap: */
     bool has_map;

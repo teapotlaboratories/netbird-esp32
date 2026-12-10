@@ -30,6 +30,33 @@ menu "netbird-lite"
             after that it shows a new code. The provider's certificate is checked against the
             certificate bundle. Without this option such a login ends in NBL_FATAL.
 
+    config NBL_SSO_WARN_H
+        int "Warn this many hours before the SSO login expires"
+        depends on NBL_SSO
+        range 0 720
+        default 24
+        help
+            Management (NetBird 0.85.0 or newer) tells an SSO peer when its login expires
+            (nbl_status_t.sso_expires). This many hours before, the device logs a warning and
+            posts NBL_EVT_SSO_EXPIRING. 0: no early warning. A device that must stay up
+            unattended is better off without expiry: turn off login expiration for this peer
+            in the dashboard, or register it with a setup key.
+
+    config NBL_SSO_RENEW_MIN
+        int "Renew the SSO login this many minutes before it expires"
+        depends on NBL_SSO
+        range 0 10080
+        default 60
+        help
+            This many minutes before the login expires the device warns again and renews it
+            while the session still runs, as `netbird login --extend` does: it shows a new code
+            (log, sso_url/sso_code, NBL_EVT_SSO_REQUIRED), and once a person of the peer's user
+            confirms it, management moves the deadline (NBL_EVT_SSO_RENEWED). The tunnel keeps
+            working meanwhile, so the code can be read and confirmed from afar. A code that
+            expires unconfirmed is replaced by a new one until the deadline; a failed renewal is
+            tried again after 5 minutes. 0: no automatic renewal (nbl_sso_renew() still works);
+            after the deadline the device logs in with a new code as before.
+
     config NBL_META_DETAILS
         bool "Report network addresses and hardware to management"
         default y

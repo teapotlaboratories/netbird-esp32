@@ -468,6 +468,35 @@ reference backend (`CONFIG_NBL_H2_NGHTTP2`).
   after the SSO login, `Login` answered "peer login has expired", the device showed a new code
   and was back on the same peer and address 50 s after it was confirmed.
 
+### Login deadline and renewal (v0.85.0)
+
+- `LoginResponse.sessionExpiresAt` (4) and `SyncResponse.sessionExpiresAt` (7) are a
+  `google.protobuf.Timestamp` with three states: absent = no news (keep the deadline), seconds =
+  nanos = 0 = none (expiry off for the account or the peer, or not an SSO peer), otherwise the
+  deadline `last_login + peer_login_expiration` in UTC (`Peer.SessionExpiresAt`,
+  `encodeSessionExpiresAt` in `management/internals/shared/grpc/conversion.go`). Every network map
+  carries it, so a changed account setting arrives without a reconnect.
+- The official client (`client/internal/auth/sessionwatch`) drops a deadline before 1970, more
+  than 30 days past or more than 10 years ahead, and warns 10 and 2 minutes before it; the UI or
+  `netbird login --extend` then runs a login and calls `ExtendAuthSession` (body
+  `ExtendAuthSessionRequest{jwtToken=1, meta=2}`, answer `ExtendAuthSessionResponse{
+  sessionExpiresAt=1}`). Management validates the token as for `Login`, requires the same user as
+  the peer's (else PERMISSION_DENIED, "mismatch"), FAILED_PRECONDITION when expiry is off for the
+  account or the peer is not eligible, sets `last_login` to now and returns the new deadline. The
+  tunnel and the sync stream stay as they are. Older management answers UNIMPLEMENTED.
+- netbird-lite: the same range check; warnings `CONFIG_NBL_SSO_WARN_H` hours and
+  `CONFIG_NBL_SSO_RENEW_MIN` minutes before (each at most half the time left when the deadline
+  arrived); at the second one `GetDeviceAuthorizationFlow` and `ExtendAuthSession` run as calls
+  beside the sync stream, the device flow itself in a task of its own (`nbl_sso_esp.c`), so the
+  session goes on while a person confirms the code.
+- Tested on the ESP32-S3 (2026-12-10) against the test server (0.85.0, expiration 1 h,
+  `CONFIG_NBL_SSO_RENEW_MIN` 10): the deadline came with `Login` ("expires 04:44 UTC (in 1 h 0
+  min)"); the first warning came at 30 min (the half cap), the last at 10 min with a new code 1 s
+  later; 55 s after it was confirmed `ExtendAuthSession` moved the deadline to 05:35 and the
+  server's `last_login` to the same minute, with no reconnect (one `Login` in the whole run). A
+  renewal on request (`POST /sso/renew` from a peer) did the same; a second request meanwhile got
+  409, one from the LAN 403.
+
 ## Peer metadata (PeerSystemMeta)
 
 - Official client: `client/system/info*.go` and `network_addr.go`; management reads it in

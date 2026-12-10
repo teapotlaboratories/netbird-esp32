@@ -96,10 +96,19 @@ PB_BIND(management_DNSConfig, management_DNSConfig, AUTO)
 PB_BIND(management_NetworkMap, management_NetworkMap, AUTO)
 
 
+PB_BIND(management_Timestamp, management_Timestamp, AUTO)
+
+
 PB_BIND(management_SyncResponse, management_SyncResponse, 2)
 
 
 PB_BIND(management_LoginResponse, management_LoginResponse, AUTO)
+
+
+PB_BIND(management_ExtendAuthSessionRequest, management_ExtendAuthSessionRequest, 2)
+
+
+PB_BIND(management_ExtendAuthSessionResponse, management_ExtendAuthSessionResponse, AUTO)
 
 
 

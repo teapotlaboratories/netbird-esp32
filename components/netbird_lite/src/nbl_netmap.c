@@ -1138,6 +1138,9 @@ int nbl_netmap_decode(const uint8_t *buf, size_t len, nbl_netmap_t *nm)
             nm->has_relay = nm->relay_url[0] && nm->relay_sig[0] && !payload.bad && !sig.bad;
         }
     }
+    nm->has_session = r.has_sessionExpiresAt;
+    nm->session_s = r.sessionExpiresAt.seconds;
+    nm->session_ns = r.sessionExpiresAt.nanos;
     if (r.has_NetworkMap) {
         nm->has_map = true;
         nm->serial = r.NetworkMap.Serial;

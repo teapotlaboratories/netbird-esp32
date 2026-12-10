@@ -8,6 +8,7 @@
 
 #include <stdbool.h>
 #include <stddef.h>
+#include <stdint.h>
 
 typedef struct {
     char client_id[128];
@@ -68,3 +69,25 @@ int nbl_sso_parse_code(const char *js, size_t n, nbl_sso_code_t *c);
  *  (or the ID token with use_id). err receives the provider's error code for NBL_SSO_ERROR. */
 nbl_sso_poll_t nbl_sso_parse_token(const char *js, size_t n, bool use_id, char *tok, size_t cap,
                                    char *err, size_t ecap);
+
+/* ---- The SSO login's deadline (sessionExpiresAt of LoginResponse, SyncResponse and
+ * ExtendAuthSessionResponse, NetBird v0.85.0), checked as the official client does
+ * (client/internal/auth/sessionwatch). ---- */
+
+typedef enum {
+    NBL_SESS_KEEP = 0, /* field absent: no news, the deadline known stays */
+    NBL_SESS_NONE,     /* seconds = nanos = 0: no deadline (expiry off, or not an SSO peer) */
+    NBL_SESS_SET,      /* *deadline is the new deadline (seconds since 1970, UTC) */
+    NBL_SESS_BAD,      /* before 1970, more than 30 days past or more than 10 years ahead: dropped */
+} nbl_sess_t;
+
+nbl_sess_t nbl_sso_deadline(bool present, int64_t s, int32_t ns, int64_t now, int64_t *deadline);
+
+/* Steps before a deadline, each taken once per deadline (bits of *done): */
+#define NBL_SSO_STEP_WARN 1u  /* warn_s or less left: the first warning */
+#define NBL_SSO_STEP_FINAL 2u /* final_s or less left: the last warning (and the renewal) */
+#define NBL_SSO_STEP_PAST 4u  /* the deadline has passed */
+
+/** The step due at now, if any, and records it (with the earlier ones, which are then skipped) in
+ *  *done. 0 = nothing new. A step whose lead is 0 is never due. Clear *done for a new deadline. */
+unsigned nbl_sso_step(int64_t now, int64_t deadline, int64_t warn_s, int64_t final_s, unsigned *done);

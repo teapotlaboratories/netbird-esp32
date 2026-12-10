@@ -532,3 +532,41 @@ nbl_sso_poll_t nbl_sso_parse_token(const char *js, size_t n, bool use_id, char *
     }
     return NBL_SSO_TOKEN;
 }
+
+/* ============================== Login deadline ============================== */
+
+#define SESS_PAST_MAX (30LL * 86400)        /* sessionwatch maxPastHorizon */
+#define SESS_AHEAD_MAX (3650LL * 86400)     /* maxDeadlineHorizon: 10 years */
+
+nbl_sess_t nbl_sso_deadline(bool present, int64_t s, int32_t ns, int64_t now, int64_t *deadline)
+{
+    if (!present) {
+        return NBL_SESS_KEEP;
+    }
+    if (s == 0 && ns == 0) {
+        return NBL_SESS_NONE;
+    }
+    if (s < 0 || s > now + SESS_AHEAD_MAX || s < now - SESS_PAST_MAX) {
+        return NBL_SESS_BAD;
+    }
+    *deadline = s;
+    return NBL_SESS_SET;
+}
+
+unsigned nbl_sso_step(int64_t now, int64_t deadline, int64_t warn_s, int64_t final_s, unsigned *done)
+{
+    int64_t left = deadline - now;
+    unsigned step = 0;
+    if (left <= 0) {
+        step = NBL_SSO_STEP_PAST;
+    } else if (final_s > 0 && left <= final_s) {
+        step = NBL_SSO_STEP_FINAL;
+    } else if (warn_s > 0 && left <= warn_s) {
+        step = NBL_SSO_STEP_WARN;
+    }
+    if (!step || (*done & step)) {
+        return 0;
+    }
+    *done |= step | (step - 1); /* the earlier steps are over */
+    return step;
+}

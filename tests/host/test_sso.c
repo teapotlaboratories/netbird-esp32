@@ -189,6 +189,39 @@ static void test_oauth(void)
     CHECK(nbl_sso_parse_token("<html>", 6, false, tok, sizeof(tok), err, sizeof(err)) == NBL_SSO_ERROR);
 }
 
+static void test_deadline(void)
+{
+    const int64_t now = 1800000000;
+    int64_t d = 0;
+    CHECK(nbl_sso_deadline(false, 5, 0, now, &d) == NBL_SESS_KEEP && d == 0);
+    CHECK(nbl_sso_deadline(true, 0, 0, now, &d) == NBL_SESS_NONE);
+    CHECK(nbl_sso_deadline(true, now + 86400, 0, now, &d) == NBL_SESS_SET && d == now + 86400);
+    CHECK(nbl_sso_deadline(true, 0, 5, now, &d) == NBL_SESS_BAD); /* 1970 */
+    CHECK(nbl_sso_deadline(true, -5, 0, now, &d) == NBL_SESS_BAD);
+    CHECK(nbl_sso_deadline(true, now - 31LL * 86400, 0, now, &d) == NBL_SESS_BAD);
+    CHECK(nbl_sso_deadline(true, now - 3600, 0, now, &d) == NBL_SESS_SET && d == now - 3600); /* clock ahead */
+    CHECK(nbl_sso_deadline(true, now + 3651LL * 86400, 0, now, &d) == NBL_SESS_BAD);
+
+    const int64_t dl = now + 48 * 3600, W = 24 * 3600, F = 3600;
+    unsigned done = 0;
+    CHECK(nbl_sso_step(now, dl, W, F, &done) == 0 && done == 0);
+    CHECK(nbl_sso_step(dl - W, dl, W, F, &done) == NBL_SSO_STEP_WARN);
+    CHECK(nbl_sso_step(dl - W + 60, dl, W, F, &done) == 0); /* once */
+    CHECK(nbl_sso_step(dl - F, dl, W, F, &done) == NBL_SSO_STEP_FINAL);
+    CHECK(nbl_sso_step(dl - 10, dl, W, F, &done) == 0);
+    CHECK(nbl_sso_step(dl, dl, W, F, &done) == NBL_SSO_STEP_PAST);
+    CHECK(nbl_sso_step(dl + 60, dl, W, F, &done) == 0);
+    done = 0; /* first seen 30 minutes ahead: straight to the final step, no first warning after it */
+    CHECK(nbl_sso_step(dl - 1800, dl, W, F, &done) == NBL_SSO_STEP_FINAL);
+    CHECK(nbl_sso_step(dl - 1700, dl, W, F, &done) == 0 && (done & NBL_SSO_STEP_WARN));
+    done = 0; /* leads of 0: never due, only the end */
+    CHECK(nbl_sso_step(dl - 60, dl, 0, 0, &done) == 0);
+    CHECK(nbl_sso_step(dl + 1, dl, 0, 0, &done) == NBL_SSO_STEP_PAST);
+    done = 0; /* the first lead shorter than the final one: the final step covers it */
+    CHECK(nbl_sso_step(dl - 600, dl, 300, F, &done) == NBL_SSO_STEP_FINAL);
+    CHECK(nbl_sso_step(dl - 200, dl, 300, F, &done) == 0);
+}
+
 int main(void)
 {
     test_url();
@@ -198,6 +231,7 @@ int main(void)
     test_http_complete();
     test_strict();
     test_oauth();
+    test_deadline();
     if (fails) {
         printf("test_sso: %d of %d checks FAILED\n", fails, checks);
         return 1;

@@ -23,7 +23,8 @@
 //
 // SSO login (CONFIG_NBL_SSO): without a setup key, or when its SSO login has expired, the device
 // logs in with the device authorization grant: it shows a URL and a code (log, sso_url/sso_code)
-// for a person to confirm with the identity provider.
+// for a person to confirm with the identity provider. Before the login expires (sso_expires,
+// management 0.85.0 or newer) it warns and renews it while the tunnel still works.
 //
 // Not included: TURN, SSH, Rosenpass, IPv6, SSO login in a browser on the device (PKCE).
 //
@@ -115,8 +116,12 @@ typedef struct {
     int domain_route_ips;  /* addresses from their DNS answers sent through their routing peers */
     uint32_t fwd_pass;     /* of acl_pass: packets forwarded to a routed network */
     int dns_names;         /* NetBird names known (CONFIG_NBL_DNS), see nbl_dns_lookup() */
-    char sso_url[192];     /* NBL_SSO_WAIT: page to open (with the code, if the provider allows) */
-    char sso_code[24];     /* NBL_SSO_WAIT: code to confirm there; both "" otherwise */
+    char sso_url[192];     /* NBL_SSO_WAIT or sso_renewing: page to open (with the code, if the
+                              provider allows) */
+    char sso_code[24];     /* the code to confirm there; both "" otherwise */
+    int64_t sso_expires;   /* the SSO login's deadline (seconds since 1970, UTC), 0 = none or
+                              unknown (setup-key peer, expiry off, management older than 0.85.0) */
+    bool sso_renewing;     /* a renewal of the login runs (sso_url/sso_code once it has a code) */
 } nbl_status_t;
 
 /** Starts the client tasks and returns immediately. Requires nvs_flash_init() and esp_netif with a
@@ -137,6 +142,13 @@ void nbl_get_status(nbl_status_t *out);
  *  name: ask the normal DNS), ESP_ERR_INVALID_ARG or, without CONFIG_NBL_DNS, ESP_ERR_NOT_SUPPORTED.
  *  With CONFIG_LWIP_HOOK_NETCONN_EXT_RESOLVE_CUSTOM, getaddrinfo() does this by itself. */
 esp_err_t nbl_dns_lookup(const char *name, uint32_t *ip4);
+
+/** Renews the SSO login now (CONFIG_NBL_SSO), as `netbird login --extend`: the device shows a code
+ *  (sso_url/sso_code, NBL_EVT_SSO_REQUIRED) while the session keeps running; once a person of the
+ *  peer's user confirms it, the deadline moves (NBL_EVT_SSO_RENEWED). The device does this by itself
+ *  CONFIG_NBL_SSO_RENEW_MIN minutes before the deadline. ESP_ERR_INVALID_STATE: not connected, no
+ *  deadline (sso_expires 0) or a renewal runs already; ESP_ERR_NOT_SUPPORTED without CONFIG_NBL_SSO. */
+esp_err_t nbl_sso_renew(void);
 
 /** Erases the stored key and registration flag (new identity on the next start, which then needs a
  *  setup key). Call it before nbl_start(): a running client keeps its key until the next reboot. */
@@ -186,6 +198,10 @@ typedef enum {
     NBL_EVT_OTA_FAILED,         /* SYSTEM WARNING: an update failed or was refused (meta: source, reason) */
     NBL_EVT_OTA_CONFIRMED,      /* SYSTEM INFO: the new firmware connected and is kept (meta: version) */
     NBL_EVT_OTA_ROLLED_BACK,    /* SYSTEM ERROR: the last update was undone (meta: version, running) */
+    NBL_EVT_SSO_EXPIRING,       /* AUTHENTICATION WARNING: the SSO login expires soon (meta: expires,
+                                   minutes, final=1 at CONFIG_NBL_SSO_RENEW_MIN, when the renewal starts) */
+    NBL_EVT_SSO_RENEWED,        /* AUTHENTICATION INFO: the login was renewed (meta: expires) */
+    NBL_EVT_SSO_RENEW_FAILED,   /* AUTHENTICATION ERROR: a renewal failed (meta: reason) */
 } nbl_event_id_t;
 
 #define NBL_EVENT_HISTORY 10

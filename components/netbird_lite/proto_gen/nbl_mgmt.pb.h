@@ -312,11 +312,21 @@ typedef struct _management_NetworkMap {
     bool routesFirewallRulesIsEmpty;
 } management_NetworkMap;
 
+/* google.protobuf.Timestamp: the same fields, so the same wire format. */
+typedef struct _management_Timestamp {
+    int64_t seconds;
+    int32_t nanos;
+} management_Timestamp;
+
+/* sessionExpiresAt (v0.85.0): the SSO login's deadline. Not set: no news, the last one stays;
+ seconds = nanos = 0: none (expiry off, or not an SSO peer); otherwise the deadline in UTC. */
 typedef struct _management_SyncResponse {
     bool has_netbirdConfig;
     management_NetbirdConfig netbirdConfig;
     bool has_NetworkMap;
     management_NetworkMap NetworkMap;
+    bool has_sessionExpiresAt;
+    management_Timestamp sessionExpiresAt;
 } management_SyncResponse;
 
 typedef struct _management_LoginResponse {
@@ -324,7 +334,22 @@ typedef struct _management_LoginResponse {
     management_NetbirdConfig netbirdConfig;
     bool has_peerConfig;
     management_PeerConfig peerConfig;
+    bool has_sessionExpiresAt;
+    management_Timestamp sessionExpiresAt;
 } management_LoginResponse;
+
+/* ExtendAuthSession (v0.85.0): a new token from the peer's user moves the deadline, the session
+ stays up. */
+typedef struct _management_ExtendAuthSessionRequest {
+    pb_callback_t jwtToken;
+    bool has_meta;
+    management_PeerSystemMeta meta;
+} management_ExtendAuthSessionRequest;
+
+typedef struct _management_ExtendAuthSessionResponse {
+    bool has_sessionExpiresAt;
+    management_Timestamp sessionExpiresAt;
+} management_ExtendAuthSessionResponse;
 
 
 #ifdef __cplusplus
@@ -397,6 +422,9 @@ extern "C" {
 
 
 
+
+
+
 /* Initializer values for message structs */
 #define management_Empty_init_default            {0}
 #define management_ServerKeyResponse_init_default {"", 0}
@@ -428,8 +456,11 @@ extern "C" {
 #define management_NameServerGroup_init_default  {{{NULL}, NULL}, 0, {{NULL}, NULL}, 0}
 #define management_DNSConfig_init_default        {0, {{NULL}, NULL}, {{NULL}, NULL}, 0}
 #define management_NetworkMap_init_default       {0, false, management_PeerConfig_init_default, {{NULL}, NULL}, 0, {{NULL}, NULL}, false, management_DNSConfig_init_default, {{NULL}, NULL}, 0, {{NULL}, NULL}, 0}
-#define management_SyncResponse_init_default     {false, management_NetbirdConfig_init_default, false, management_NetworkMap_init_default}
-#define management_LoginResponse_init_default    {false, management_NetbirdConfig_init_default, false, management_PeerConfig_init_default}
+#define management_Timestamp_init_default        {0, 0}
+#define management_SyncResponse_init_default     {false, management_NetbirdConfig_init_default, false, management_NetworkMap_init_default, false, management_Timestamp_init_default}
+#define management_LoginResponse_init_default    {false, management_NetbirdConfig_init_default, false, management_PeerConfig_init_default, false, management_Timestamp_init_default}
+#define management_ExtendAuthSessionRequest_init_default {{{NULL}, NULL}, false, management_PeerSystemMeta_init_default}
+#define management_ExtendAuthSessionResponse_init_default {false, management_Timestamp_init_default}
 #define management_Empty_init_zero               {0}
 #define management_ServerKeyResponse_init_zero   {"", 0}
 #define management_PeerSystemMeta_init_zero      {"", "", "", "", "", "", "", "", "", "", {{NULL}, NULL}, "", "", "", false, management_Flags_init_zero}
@@ -460,8 +491,11 @@ extern "C" {
 #define management_NameServerGroup_init_zero     {{{NULL}, NULL}, 0, {{NULL}, NULL}, 0}
 #define management_DNSConfig_init_zero           {0, {{NULL}, NULL}, {{NULL}, NULL}, 0}
 #define management_NetworkMap_init_zero          {0, false, management_PeerConfig_init_zero, {{NULL}, NULL}, 0, {{NULL}, NULL}, false, management_DNSConfig_init_zero, {{NULL}, NULL}, 0, {{NULL}, NULL}, 0}
-#define management_SyncResponse_init_zero        {false, management_NetbirdConfig_init_zero, false, management_NetworkMap_init_zero}
-#define management_LoginResponse_init_zero       {false, management_NetbirdConfig_init_zero, false, management_PeerConfig_init_zero}
+#define management_Timestamp_init_zero           {0, 0}
+#define management_SyncResponse_init_zero        {false, management_NetbirdConfig_init_zero, false, management_NetworkMap_init_zero, false, management_Timestamp_init_zero}
+#define management_LoginResponse_init_zero       {false, management_NetbirdConfig_init_zero, false, management_PeerConfig_init_zero, false, management_Timestamp_init_zero}
+#define management_ExtendAuthSessionRequest_init_zero {{{NULL}, NULL}, false, management_PeerSystemMeta_init_zero}
+#define management_ExtendAuthSessionResponse_init_zero {false, management_Timestamp_init_zero}
 
 /* Field tags (for use in manual encoding/decoding) */
 #define management_ServerKeyResponse_key_tag     1
@@ -600,10 +634,17 @@ extern "C" {
 #define management_NetworkMap_firewallRulesIsEmpty_tag 9
 #define management_NetworkMap_routesFirewallRules_tag 10
 #define management_NetworkMap_routesFirewallRulesIsEmpty_tag 11
+#define management_Timestamp_seconds_tag         1
+#define management_Timestamp_nanos_tag           2
 #define management_SyncResponse_netbirdConfig_tag 1
 #define management_SyncResponse_NetworkMap_tag   5
+#define management_SyncResponse_sessionExpiresAt_tag 7
 #define management_LoginResponse_netbirdConfig_tag 1
 #define management_LoginResponse_peerConfig_tag  2
+#define management_LoginResponse_sessionExpiresAt_tag 4
+#define management_ExtendAuthSessionRequest_jwtToken_tag 1
+#define management_ExtendAuthSessionRequest_meta_tag 2
+#define management_ExtendAuthSessionResponse_sessionExpiresAt_tag 1
 
 /* Struct field encoding specification for nanopb */
 #define management_Empty_FIELDLIST(X, a) \
@@ -887,21 +928,44 @@ X(a, STATIC,   SINGULAR, BOOL,     routesFirewallRulesIsEmpty,  11)
 #define management_NetworkMap_FirewallRules_MSGTYPE management_FirewallRule
 #define management_NetworkMap_routesFirewallRules_MSGTYPE management_RouteFirewallRule
 
+#define management_Timestamp_FIELDLIST(X, a) \
+X(a, STATIC,   SINGULAR, INT64,    seconds,           1) \
+X(a, STATIC,   SINGULAR, INT32,    nanos,             2)
+#define management_Timestamp_CALLBACK NULL
+#define management_Timestamp_DEFAULT NULL
+
 #define management_SyncResponse_FIELDLIST(X, a) \
 X(a, STATIC,   OPTIONAL, MESSAGE,  netbirdConfig,     1) \
-X(a, STATIC,   OPTIONAL, MESSAGE,  NetworkMap,        5)
+X(a, STATIC,   OPTIONAL, MESSAGE,  NetworkMap,        5) \
+X(a, STATIC,   OPTIONAL, MESSAGE,  sessionExpiresAt,   7)
 #define management_SyncResponse_CALLBACK NULL
 #define management_SyncResponse_DEFAULT NULL
 #define management_SyncResponse_netbirdConfig_MSGTYPE management_NetbirdConfig
 #define management_SyncResponse_NetworkMap_MSGTYPE management_NetworkMap
+#define management_SyncResponse_sessionExpiresAt_MSGTYPE management_Timestamp
 
 #define management_LoginResponse_FIELDLIST(X, a) \
 X(a, STATIC,   OPTIONAL, MESSAGE,  netbirdConfig,     1) \
-X(a, STATIC,   OPTIONAL, MESSAGE,  peerConfig,        2)
+X(a, STATIC,   OPTIONAL, MESSAGE,  peerConfig,        2) \
+X(a, STATIC,   OPTIONAL, MESSAGE,  sessionExpiresAt,   4)
 #define management_LoginResponse_CALLBACK NULL
 #define management_LoginResponse_DEFAULT NULL
 #define management_LoginResponse_netbirdConfig_MSGTYPE management_NetbirdConfig
 #define management_LoginResponse_peerConfig_MSGTYPE management_PeerConfig
+#define management_LoginResponse_sessionExpiresAt_MSGTYPE management_Timestamp
+
+#define management_ExtendAuthSessionRequest_FIELDLIST(X, a) \
+X(a, CALLBACK, SINGULAR, STRING,   jwtToken,          1) \
+X(a, STATIC,   OPTIONAL, MESSAGE,  meta,              2)
+#define management_ExtendAuthSessionRequest_CALLBACK pb_default_field_callback
+#define management_ExtendAuthSessionRequest_DEFAULT NULL
+#define management_ExtendAuthSessionRequest_meta_MSGTYPE management_PeerSystemMeta
+
+#define management_ExtendAuthSessionResponse_FIELDLIST(X, a) \
+X(a, STATIC,   OPTIONAL, MESSAGE,  sessionExpiresAt,   1)
+#define management_ExtendAuthSessionResponse_CALLBACK NULL
+#define management_ExtendAuthSessionResponse_DEFAULT NULL
+#define management_ExtendAuthSessionResponse_sessionExpiresAt_MSGTYPE management_Timestamp
 
 extern const pb_msgdesc_t management_Empty_msg;
 extern const pb_msgdesc_t management_ServerKeyResponse_msg;
@@ -933,8 +997,11 @@ extern const pb_msgdesc_t management_NameServer_msg;
 extern const pb_msgdesc_t management_NameServerGroup_msg;
 extern const pb_msgdesc_t management_DNSConfig_msg;
 extern const pb_msgdesc_t management_NetworkMap_msg;
+extern const pb_msgdesc_t management_Timestamp_msg;
 extern const pb_msgdesc_t management_SyncResponse_msg;
 extern const pb_msgdesc_t management_LoginResponse_msg;
+extern const pb_msgdesc_t management_ExtendAuthSessionRequest_msg;
+extern const pb_msgdesc_t management_ExtendAuthSessionResponse_msg;
 
 /* Defines for backwards compatibility with code written before nanopb-0.4.0 */
 #define management_Empty_fields &management_Empty_msg
@@ -967,8 +1034,11 @@ extern const pb_msgdesc_t management_LoginResponse_msg;
 #define management_NameServerGroup_fields &management_NameServerGroup_msg
 #define management_DNSConfig_fields &management_DNSConfig_msg
 #define management_NetworkMap_fields &management_NetworkMap_msg
+#define management_Timestamp_fields &management_Timestamp_msg
 #define management_SyncResponse_fields &management_SyncResponse_msg
 #define management_LoginResponse_fields &management_LoginResponse_msg
+#define management_ExtendAuthSessionRequest_fields &management_ExtendAuthSessionRequest_msg
+#define management_ExtendAuthSessionResponse_fields &management_ExtendAuthSessionResponse_msg
 
 /* Maximum encoded size of messages (where known) */
 /* management_PeerSystemMeta_size depends on runtime parameters */
@@ -991,11 +1061,13 @@ extern const pb_msgdesc_t management_LoginResponse_msg;
 /* management_NetworkMap_size depends on runtime parameters */
 /* management_SyncResponse_size depends on runtime parameters */
 /* management_LoginResponse_size depends on runtime parameters */
+/* management_ExtendAuthSessionRequest_size depends on runtime parameters */
 #define MANAGEMENT_NBL_MGMT_PB_H_MAX_SIZE        management_DeviceAuthorizationFlow_size
 #define management_BundleParameters_size         301
 #define management_BundleResult_size             162
 #define management_DeviceAuthorizationFlow_size  753
 #define management_Empty_size                    0
+#define management_ExtendAuthSessionResponse_size 24
 #define management_Flags_size                    36
 #define management_JobRequest_size               370
 #define management_JobResponse_size              364
@@ -1004,6 +1076,7 @@ extern const pb_msgdesc_t management_LoginResponse_msg;
 #define management_PortRange_size                12
 #define management_ProviderConfig_size           748
 #define management_ServerKeyResponse_size        60
+#define management_Timestamp_size                22
 
 #ifdef __cplusplus
 } /* extern "C" */

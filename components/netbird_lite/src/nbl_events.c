@@ -41,6 +41,9 @@ static const struct {
     [NBL_EVT_OTA_FAILED] = {NBL_EV_WARNING, NBL_EV_SYSTEM, "Firmware update failed"},
     [NBL_EVT_OTA_CONFIRMED] = {NBL_EV_INFO, NBL_EV_SYSTEM, "Firmware update confirmed"},
     [NBL_EVT_OTA_ROLLED_BACK] = {NBL_EV_ERROR, NBL_EV_SYSTEM, "Firmware update rolled back"},
+    [NBL_EVT_SSO_EXPIRING] = {NBL_EV_WARNING, NBL_EV_AUTHENTICATION, "Session expiry warning"},
+    [NBL_EVT_SSO_RENEWED] = {NBL_EV_INFO, NBL_EV_AUTHENTICATION, "Session extended"},
+    [NBL_EVT_SSO_RENEW_FAILED] = {NBL_EV_ERROR, NBL_EV_AUTHENTICATION, "Session extension failed"},
 };
 
 void nbl_event_post(nbl_event_id_t id, const char *user_message, const char *meta_fmt, ...)

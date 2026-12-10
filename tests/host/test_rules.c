@@ -911,6 +911,31 @@ static void test_lazy(void)
     CHECK(decode(&msg, 8) == 0 && !g_nm.lazy_enabled);
 }
 
+/* SyncResponse.sessionExpiresAt (7): absent, explicit zero, a deadline with nanos, a negative
+ * value (two's complement varint) */
+static void test_session(void)
+{
+    static buf_t map, msg;
+    w_map_head(&map, 1, "100.64.0.1/16");
+    w_sync(&msg, &map);
+    CHECK(decode(&msg, 8) == 0 && !g_nm.has_session);
+    buf_t ts = {.n = 0};
+    w_sync(&msg, &map);
+    w_msg(&msg, 7, &ts); /* empty Timestamp: seconds = nanos = 0 */
+    CHECK(decode(&msg, 8) == 0 && g_nm.has_session && g_nm.session_s == 0 && g_nm.session_ns == 0);
+    w_int(&ts, 1, 1800000000);
+    w_int(&ts, 2, 500000000);
+    w_sync(&msg, &map);
+    w_msg(&msg, 7, &ts);
+    CHECK(decode(&msg, 8) == 0 && g_nm.has_session && g_nm.session_s == 1800000000 &&
+          g_nm.session_ns == 500000000 && g_nm.has_map);
+    ts.n = 0;
+    w_int(&ts, 1, (uint64_t)(int64_t)-5);
+    msg.n = 0;
+    w_msg(&msg, 7, &ts); /* no network map at all */
+    CHECK(decode(&msg, 8) == 0 && g_nm.has_session && g_nm.session_s == -5 && !g_nm.has_map);
+}
+
 static void test_droutes(void)
 {
     static buf_t map, msg;
@@ -1338,6 +1363,7 @@ int main(void)
     test_croutes();
     test_droutes();
     test_lazy();
+    test_session();
     test_sdroutes();
     test_fwd_dns();
     test_dns();

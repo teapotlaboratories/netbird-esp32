@@ -187,6 +187,8 @@ Kconfig (`idf.py menuconfig` -> *netbird-lite*):
 | `NBL_MAX_PEERS` | 4 | peer table slots (1-250), about 1.2 KB of RAM each, allocated at start (in PSRAM if there is some); above 8 only with PSRAM (ESP32-S3 example: 64) |
 | `NBL_MAP_PEERS` | 64 | peers remembered from the network map (at least `NBL_MAX_PEERS`), 52 bytes each; the rest [wait for a slot](#more-peers-than-slots) |
 | `NBL_SSO` | y | [SSO login](#sso-login) with the device flow when there is no setup key or the SSO session expired; about 7 KB of flash |
+| `NBL_SSO_WARN_H` | 24 | hours before the SSO login expires that the device warns (0: no early warning) |
+| `NBL_SSO_RENEW_MIN` | 60 | minutes before the SSO login expires that the device renews it with a new code while connected (0: only on `nbl_sso_renew()`) |
 | `NBL_META_DETAILS` | y | report network addresses, MACs, chip and factory MAC to management, see [Peer metadata](#peer-metadata); about 1.5 KB of flash |
 | `NBL_REMOTE_JOBS` | n | run [remote jobs](#remote-jobs-debug-bundles) (debug bundles); off: refuse them. About 15 KB of flash |
 | `NBL_JOB_LOG_KB` | 16 | log kept for debug bundles (2-512 KB, PSRAM if there is some) |
@@ -384,6 +386,17 @@ A device can also register as a user's peer, without a setup key, as `netbird lo
   peer session expiration (24 h by default, Settings > Authentication) runs out. Management then
   ends the session and the device shows a new code: an unattended device needs a person again,
   so use setup keys for those, or turn the expiration off for the peer in the dashboard.
+- Management 0.85.0 and newer tell the device when its login expires (`nbl_status_t.sso_expires`,
+  logged as `SSO login expires 2026-12-11 09:46 UTC (in 23 h 59 min)`). The device warns
+  `CONFIG_NBL_SSO_WARN_H` (24) hours before (log, `NBL_EVT_SSO_EXPIRING`) and renews the login
+  `CONFIG_NBL_SSO_RENEW_MIN` (60) minutes before, as `netbird login --extend` does: it shows a new
+  code while the tunnel still works (`sso_url`, `sso_code`, `sso_renewing`, `NBL_EVT_SSO_REQUIRED`),
+  so a person of the peer's user can read it from afar and confirm it, and management moves the
+  deadline without a reconnect (`ExtendAuthSession`, `NBL_EVT_SSO_RENEWED`). Both leads are at most
+  half of the time the login had left when the device learned the deadline, so a 1 h login warns
+  and renews at 30 min. `nbl_sso_renew()` (the example's `POST /sso/renew` over NetBird) starts a
+  renewal at once. A code nobody confirms is replaced until the deadline; after it, the device
+  logs in with a new code as before (or with the renewal's token, if it was confirmed too late).
 - The provider's certificate is checked against the certificate bundle, like management's. The
   token is only kept in RAM until management has accepted it (it is sent again only if the
   connection failed), and wiped then; so is the provider's raw answer. The provider's polling

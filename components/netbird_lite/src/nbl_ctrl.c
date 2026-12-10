@@ -143,9 +143,9 @@ _Static_assert(NBL_NM_MAX_DROUTES <= NBL_WG_DGROUPS, "every domain route needs a
 
 #define GRPC_PERMISSION_DENIED 7
 #define GRPC_NOT_FOUND 5
+#define GRPC_FAILED_PRECONDITION 9
+#define GRPC_UNIMPLEMENTED 12
 
-#define SSO_BUF 16384       /* token endpoint answer: access, ID and refresh token (groups claims) */
-#define SSO_TOKEN_CAP 8192
 #define SSO_LOGIN_EXPIRED "login has expired" /* management: "peer login has expired, ..." */
 
 typedef struct {
@@ -211,6 +211,16 @@ static struct {
     bool sso_needed;     /* login needs SSO: C.sso holds the provider, ctrl_task runs the flow */
     char *sso_jwt;       /* token for the next Login (heap), sent once */
     nbl_sso_cfg_t sso;
+    int64_t sess_exp;    /* the SSO login's deadline (seconds since 1970), 0 = none */
+    unsigned sess_done;  /* nbl_sso_step() steps taken for it */
+    int64_t sess_warn_s, sess_final_s; /* the leads for it, at most half the time it had left */
+    enum { RN_NONE, RN_PROVIDER, RN_CODE, RN_EXTEND } rn; /* renewal of the login */
+    bool rn_want;        /* start one when synced (rn_next_us) */
+    int64_t rn_next_us;
+    nbl_stream_t *rn_s;  /* its GetDeviceAuthorizationFlow or ExtendAuthSession call */
+    bool rn_ok;          /* that call's answer was usable */
+    char *rn_jwt;        /* the confirmed token, for ExtendAuthSession (heap) */
+    volatile bool rn_request; /* nbl_sso_renew() */
 #endif
 
     nbl_h2_t *mgmt;
@@ -606,6 +616,33 @@ static void login_fatal(const char *fmt, const char *a)
 }
 
 #if CONFIG_NBL_SSO
+/* A sealed DeviceAuthorizationFlow answer (decrypted in place) into C.sso. False if unusable. */
+static bool sso_provider(uint8_t *resp, size_t rl)
+{
+    size_t pl;
+    const uint8_t *plain = mgmt_open(resp, rl, &pl);
+    management_DeviceAuthorizationFlow f = management_DeviceAuthorizationFlow_init_zero;
+    bool ok = false;
+    if (plain) {
+        pb_istream_t is = pb_istream_from_buffer(plain, pl);
+        ok = pb_decode(&is, management_DeviceAuthorizationFlow_fields, &f);
+    }
+    const management_ProviderConfig *pc = &f.ProviderConfig;
+    if (!ok || !f.has_ProviderConfig || !pc->ClientID[0] || !pc->DeviceAuthEndpoint[0] ||
+        !pc->TokenEndpoint[0]) {
+        return false;
+    }
+    memset(&C.sso, 0, sizeof(C.sso));
+    strlcpy(C.sso.client_id, pc->ClientID, sizeof(C.sso.client_id));
+    strlcpy(C.sso.audience, pc->Audience, sizeof(C.sso.audience));
+    strlcpy(C.sso.device_ep, pc->DeviceAuthEndpoint, sizeof(C.sso.device_ep));
+    strlcpy(C.sso.token_ep, pc->TokenEndpoint, sizeof(C.sso.token_ep));
+    /* older management versions send no scope; the official client then asks for "openid" */
+    strlcpy(C.sso.scope, pc->Scope[0] ? pc->Scope : "openid", sizeof(C.sso.scope));
+    C.sso.use_id_token = pc->UseIDToken;
+    return true;
+}
+
 /* GetDeviceAuthorizationFlow: the identity provider to log in with (management names it, as for
  * `netbird login --use-device-auth`). Returns 0 with C.sso filled, or -1 (state NBL_FATAL if the
  * server offers no SSO). */
@@ -633,29 +670,12 @@ static int mgmt_device_flow(void)
         }
         return -1;
     }
-    size_t pl;
-    const uint8_t *plain = mgmt_open(resp, rl, &pl);
-    management_DeviceAuthorizationFlow f = management_DeviceAuthorizationFlow_init_zero;
-    bool ok = false;
-    if (plain) {
-        pb_istream_t is = pb_istream_from_buffer(plain, pl);
-        ok = pb_decode(&is, management_DeviceAuthorizationFlow_fields, &f);
-    }
+    bool ok = sso_provider(resp, rl);
     free(resp);
-    const management_ProviderConfig *pc = &f.ProviderConfig;
-    if (!ok || !f.has_ProviderConfig || !pc->ClientID[0] || !pc->DeviceAuthEndpoint[0] ||
-        !pc->TokenEndpoint[0]) {
+    if (!ok) {
         set_err("%s", "SSO: unusable provider configuration from management");
         return -1;
     }
-    memset(&C.sso, 0, sizeof(C.sso));
-    strlcpy(C.sso.client_id, pc->ClientID, sizeof(C.sso.client_id));
-    strlcpy(C.sso.audience, pc->Audience, sizeof(C.sso.audience));
-    strlcpy(C.sso.device_ep, pc->DeviceAuthEndpoint, sizeof(C.sso.device_ep));
-    strlcpy(C.sso.token_ep, pc->TokenEndpoint, sizeof(C.sso.token_ep));
-    /* older management versions send no scope; the official client then asks for "openid" */
-    strlcpy(C.sso.scope, pc->Scope[0] ? pc->Scope : "openid", sizeof(C.sso.scope));
-    C.sso.use_id_token = pc->UseIDToken;
     C.sso_needed = true;
     return 0;
 }
@@ -667,6 +687,297 @@ static void sso_jwt_drop(void)
     }
     free(C.sso_jwt);
     C.sso_jwt = NULL;
+}
+
+static void jwt_wipe(char **j)
+{
+    if (*j) {
+        memset(*j, 0, strlen(*j)); /* a bearer token: not left in freed heap */
+    }
+    free(*j);
+    *j = NULL;
+}
+
+static void sso_show(const char *uri, const char *code)
+{
+    strlcpy(C.st.sso_url, uri, sizeof(C.st.sso_url));
+    strlcpy(C.st.sso_code, code, sizeof(C.st.sso_code));
+    st_publish();
+    if (code[0]) {
+        char um[96];
+        snprintf(um, sizeof(um), "Open the URL (meta url) and confirm the code %.16s.", code);
+        nbl_event_post(NBL_EVT_SSO_REQUIRED, um, "code=%.16s url=%s", code, uri);
+    }
+}
+
+/* ============================== SSO login deadline ============================== */
+
+/* Management (v0.85.0) sends the SSO login's deadline with Login and with every network map
+ * (sessionExpiresAt). The device warns CONFIG_NBL_SSO_WARN_H hours and CONFIG_NBL_SSO_RENEW_MIN
+ * minutes before it. At the second step, or on nbl_sso_renew(), it asks for a new login while the
+ * session still runs (`netbird login --extend`): a person confirms a code as at the first login,
+ * over the tunnel that still works, and ExtendAuthSession moves the deadline. */
+#define SESS_WARN_S ((int64_t)CONFIG_NBL_SSO_WARN_H * 3600)
+#define SESS_FINAL_S ((int64_t)CONFIG_NBL_SSO_RENEW_MIN * 60)
+#define RENEW_RETRY_US (300LL * 1000000)
+
+static void at_fmt(int64_t t, char *out, size_t cap) /* "2026-12-11 03:00 UTC" */
+{
+    time_t tt = (time_t)t;
+    struct tm tm;
+    gmtime_r(&tt, &tm);
+    strftime(out, cap, "%Y-%m-%d %H:%M UTC", &tm);
+}
+
+static void left_fmt(int64_t s, char *out, size_t cap) /* "3 d 4 h", "5 h 3 min", "12 min" */
+{
+    if (s < 0) {
+        s = 0;
+    }
+    if (s >= 86400) {
+        snprintf(out, cap, "%d d %d h", (int)(s / 86400), (int)(s % 86400 / 3600));
+    } else if (s >= 3600) {
+        snprintf(out, cap, "%d h %d min", (int)(s / 3600), (int)(s % 3600 / 60));
+    } else {
+        snprintf(out, cap, "%d min", (int)((s + 59) / 60));
+    }
+}
+
+/* A sessionExpiresAt from management (present = the field was in the message). */
+static void sess_apply(bool present, int64_t s, int32_t ns)
+{
+    int64_t d = 0;
+    nbl_sess_t r = nbl_sso_deadline(present, s, ns, (int64_t)time(NULL), &d);
+    if (r == NBL_SESS_KEEP) {
+        return;
+    }
+    if (r == NBL_SESS_BAD) {
+        ESP_LOGW(TAG, "SSO login deadline %lld from management is out of range, ignored", (long long)s);
+    }
+    if (d == C.sess_exp) {
+        return;
+    }
+    if (d) {
+        char at[32], left[24];
+        at_fmt(d, at, sizeof(at));
+        left_fmt(d - (int64_t)time(NULL), left, sizeof(left));
+        ESP_LOGI(TAG, "SSO login expires %s (in %s)", at, left);
+    } else {
+        ESP_LOGI(TAG, "SSO login no longer expires");
+        C.rn_want = false;
+    }
+    /* A lead as long as the login itself would warn (and renew) right after every renewal: at
+     * most half of the time left when the deadline came, e.g. 12 h and 30 min for a 1 h login. */
+    int64_t half = (d - (int64_t)time(NULL)) / 2;
+    C.sess_warn_s = SESS_WARN_S < half ? SESS_WARN_S : half;
+    C.sess_final_s = SESS_FINAL_S < half ? SESS_FINAL_S : half;
+    C.sess_exp = d;
+    C.sess_done = 0;
+    C.st.sso_expires = d;
+    st_publish();
+}
+
+static void renew_status(void)
+{
+    C.st.sso_renewing = C.rn != RN_NONE;
+    st_publish();
+}
+
+static void renew_fail(const char *msg, bool again)
+{
+    C.rn = RN_NONE;
+    snprintf(C.st.last_error, sizeof(C.st.last_error), "SSO renewal: %.80s", msg);
+    ESP_LOGW(TAG, "%s%s", C.st.last_error, again ? " (again in 5 min)" : "");
+    renew_status();
+    nbl_event_post(NBL_EVT_SSO_RENEW_FAILED, NULL, "reason=%s", msg);
+    C.rn_want = again;
+    C.rn_next_us = esp_timer_get_time() + RENEW_RETRY_US;
+}
+
+static void rn_on_msg(void *ctx, const uint8_t *msg, size_t len)
+{
+    (void)ctx;
+    if (C.rn == RN_PROVIDER) {
+        C.rn_ok = sso_provider((uint8_t *)msg, len); /* the gRPC layer's own buffer, as sync_on_msg */
+        return;
+    }
+    size_t pl;
+    const uint8_t *plain = mgmt_open((uint8_t *)msg, len, &pl);
+    management_ExtendAuthSessionResponse r = management_ExtendAuthSessionResponse_init_zero;
+    if (plain) {
+        pb_istream_t is = pb_istream_from_buffer(plain, pl);
+        C.rn_ok = pb_decode(&is, management_ExtendAuthSessionResponse_fields, &r);
+    }
+    if (C.rn_ok) {
+        sess_apply(r.has_sessionExpiresAt, r.sessionExpiresAt.seconds, r.sessionExpiresAt.nanos);
+    }
+}
+
+static void rn_on_close(void *ctx, int st, const char *gm, uint32_t err)
+{
+    (void)ctx;
+    (void)err;
+    C.rn_s = NULL;
+    char m[96];
+    if (C.rn == RN_PROVIDER) {
+        if (st == 0 && C.rn_ok && nbl_sso_renew_start(&C.sso) == 0) {
+            C.rn = RN_CODE;
+            return;
+        }
+        snprintf(m, sizeof(m), "no identity provider from management (grpc %d %.50s)", st, gm ? gm : "");
+        renew_fail(m, true);
+        return;
+    }
+    if (C.rn != RN_EXTEND) {
+        return;
+    }
+    if (st == 0 && C.rn_ok) {
+        jwt_wipe(&C.rn_jwt);
+        C.rn = RN_NONE;
+        char at[32] = "?";
+        if (C.sess_exp) {
+            at_fmt(C.sess_exp, at, sizeof(at));
+        }
+        ESP_LOGI(TAG, "SSO login renewed, it now expires %s", at);
+        renew_status();
+        nbl_event_post(NBL_EVT_SSO_RENEWED, "The login was renewed.", "expires=%s", at);
+        return;
+    }
+    if (st < 0 || st == 4) {
+        return; /* transport or timeout: sent again when the session is up (the token is kept) */
+    }
+    jwt_wipe(&C.rn_jwt); /* management has seen it: a rejected token stays rejected */
+    bool again = st != GRPC_UNIMPLEMENTED && st != GRPC_FAILED_PRECONDITION;
+    if (st == GRPC_UNIMPLEMENTED) {
+        snprintf(m, sizeof(m), "management does not support it (NetBird 0.85.0 or newer needed)");
+    } else {
+        snprintf(m, sizeof(m), "ExtendAuthSession refused (grpc %d): %.55s", st, gm ? gm : "");
+    }
+    renew_fail(m, again);
+}
+
+static bool rn_call(const char *path, const uint8_t *plain, size_t plen, int timeout_ms)
+{
+    if (nbl_h2_free_streams(C.mgmt) < 1) {
+        return false;
+    }
+    size_t el;
+    uint8_t *env = mgmt_envelope(plain, plen, &el);
+    if (!env) {
+        return false;
+    }
+    nbl_stream_cb_t cb = {.on_msg = rn_on_msg, .on_close = rn_on_close};
+    C.rn_ok = false;
+    C.rn_s = nbl_h2_call(C.mgmt, path, NULL, NULL, &cb, NULL);
+    bool ok = C.rn_s && nbl_h2_send(C.rn_s, env, el, true) == 0;
+    if (C.rn_s) {
+        nbl_h2_set_deadline(C.rn_s, timeout_ms); /* on_close follows in any case */
+    }
+    free(env);
+    return ok || C.rn_s;
+}
+
+static void renew_begin(void)
+{
+    static const uint8_t none = 0; /* empty DeviceAuthorizationFlowRequest */
+    C.rn = RN_PROVIDER;
+    if (!rn_call(PATH_MGMT "GetDeviceAuthorizationFlow", &none, 0, 15000)) {
+        C.rn = RN_NONE;
+        C.rn_next_us = esp_timer_get_time() + 60LL * 1000000; /* no stream free now */
+        return;
+    }
+    C.rn_want = false;
+    ESP_LOGI(TAG, "Renewing the SSO login: asking for a new code");
+    renew_status();
+}
+
+static void renew_extend(void)
+{
+    management_ExtendAuthSessionRequest req = management_ExtendAuthSessionRequest_init_zero;
+    req.jwtToken.funcs.encode = cb_enc_str;
+    req.jwtToken.arg = C.rn_jwt;
+    req.has_meta = true;
+    fill_meta(&req.meta);
+    size_t cap = META_BUF + strlen(C.rn_jwt) + 8;
+    uint8_t *buf = malloc(cap);
+    if (!buf) {
+        return;
+    }
+    pb_ostream_t os = pb_ostream_from_buffer(buf, cap);
+    if (pb_encode(&os, management_ExtendAuthSessionRequest_fields, &req)) {
+        rn_call(PATH_MGMT "ExtendAuthSession", buf, os.bytes_written, 20000);
+    }
+    memset(buf, 0, cap);
+    free(buf);
+}
+
+/* Stops a renewal (its code is withdrawn) and waits for its task. A confirmed token is kept. */
+static void renew_cancel(void)
+{
+    for (int t = 0; nbl_sso_renew_stop() && t < 90; t++) {
+        vTaskDelay(pdMS_TO_TICKS(1000)); /* an HTTPS request in progress ends within its timeout */
+    }
+    if (C.rn != RN_NONE && C.rn != RN_EXTEND) {
+        C.rn = RN_NONE;
+    }
+    C.rn_want = false;
+    C.st.sso_url[0] = C.st.sso_code[0] = 0;
+    renew_status();
+}
+
+static void sess_service(int64_t now)
+{
+    if (C.rn_request) {
+        C.rn_request = false;
+        if (C.rn == RN_NONE && C.sess_exp) {
+            ESP_LOGI(TAG, "SSO login renewal requested");
+            C.rn_want = true;
+            C.rn_next_us = 0;
+        }
+    }
+    if (C.sess_exp) {
+        int64_t t = (int64_t)time(NULL);
+        unsigned step = nbl_sso_step(t, C.sess_exp, C.sess_warn_s, C.sess_final_s, &C.sess_done);
+        char at[32], left[24], um[96];
+        at_fmt(C.sess_exp, at, sizeof(at));
+        left_fmt(C.sess_exp - t, left, sizeof(left));
+        if (step == NBL_SSO_STEP_WARN || step == NBL_SSO_STEP_FINAL) {
+            bool fin = step == NBL_SSO_STEP_FINAL;
+            ESP_LOGW(TAG, "SSO login expires in %s (%s)%s", left, at, fin ? ": renewing it" : "");
+            snprintf(um, sizeof(um), "The login expires in %s%s.", left,
+                     fin ? ": confirm the new code to keep it" : "");
+            nbl_event_post(NBL_EVT_SSO_EXPIRING, um, "expires=%s minutes=%lld final=%d", at,
+                           (long long)((C.sess_exp - t + 59) / 60), fin);
+            if (fin && C.rn == RN_NONE) {
+                C.rn_want = true;
+                C.rn_next_us = 0;
+            }
+        } else if (step == NBL_SSO_STEP_PAST) {
+            ESP_LOGW(TAG, "SSO login expired (%s): management ends the session", at);
+            C.rn_want = false;
+        }
+    }
+    if (C.rn == RN_NONE && C.rn_want && C.synced && now >= C.rn_next_us && C.sess_exp > (int64_t)time(NULL)) {
+        renew_begin();
+    }
+    if (C.rn == RN_CODE) {
+        char url[sizeof(C.st.sso_url)], code[sizeof(C.st.sso_code)], err[96] = "";
+        char *jwt = NULL;
+        nbl_sso_renew_state_t r = nbl_sso_renew_poll(url, sizeof(url), code, sizeof(code), &jwt, err, sizeof(err));
+        if (r == NBL_RENEW_CODE) {
+            sso_show(url, code);
+        } else if (r == NBL_RENEW_DONE && jwt) {
+            ESP_LOGI(TAG, "New SSO login confirmed, extending the session");
+            jwt_wipe(&C.rn_jwt);
+            C.rn_jwt = jwt;
+            C.rn = RN_EXTEND;
+        } else if (r == NBL_RENEW_DONE || r == NBL_RENEW_IDLE) {
+            renew_fail(err[0] ? err : "the device login ended without a token", true);
+        }
+    }
+    if (C.rn == RN_EXTEND && !C.rn_s && C.synced && C.rn_jwt) {
+        renew_extend();
+    }
 }
 #endif
 
@@ -737,12 +1048,20 @@ static int mgmt_login(void)
         free(env);
         if (rc == 0) {
             size_t pl;
-            bool ok = mgmt_open(resp, rl, &pl) != NULL;
-            free(resp);
-            if (!ok) {
+            const uint8_t *plain = mgmt_open(resp, rl, &pl);
+            if (!plain) {
+                free(resp);
                 set_err("%s", "cannot decrypt login response");
                 return -1;
             }
+#if CONFIG_NBL_SSO
+            management_LoginResponse lr = management_LoginResponse_init_zero; /* the deadline only */
+            pb_istream_t is = pb_istream_from_buffer(plain, pl);
+            if (pb_decode(&is, management_LoginResponse_fields, &lr)) {
+                sess_apply(lr.has_sessionExpiresAt, lr.sessionExpiresAt.seconds, lr.sessionExpiresAt.nanos);
+            }
+#endif
+            free(resp);
 #if CONFIG_NBL_SSO
             if (with_jwt) {
                 sso_jwt_drop();
@@ -2559,6 +2878,9 @@ static void apply_sync(const uint8_t *pt, size_t len)
     if (nm->has_config) {
         stun_want(nm->stun_uri);
     }
+#if CONFIG_NBL_SSO
+    sess_apply(nm->has_session, nm->session_s, nm->session_ns);
+#endif
 #if CONFIG_NBL_DNS
     servers_publish(nm);
 #endif
@@ -3466,6 +3788,9 @@ static void tick(void)
     C.st.relay_tx = rs.tx_pkts;
     C.st.relay_dropped = rs.dropped;
     C.st.relay_reconnects = rs.reconnects;
+#if CONFIG_NBL_SSO
+    sess_service(now);
+#endif
     nbl_wg_stats_t ws;
     nbl_wg_stats(&ws);
     C.st.acl_pass = ws.acl_pass;
@@ -3507,6 +3832,14 @@ static void session_end(void)
     }
     nbl_h2_free(C.mgmt);
     C.mgmt = NULL;
+#if CONFIG_NBL_SSO
+    C.rn_s = NULL; /* a renewal call ended with the connection */
+    if (C.rn == RN_PROVIDER) {
+        C.rn = RN_NONE;
+        C.rn_want = true; /* asked again in the next session */
+        C.rn_next_us = 0;
+    }
+#endif
     /* fresh offers to every peer once the next session is up; pending answers are stale */
     for (int i = 0; i < MAX_PEERS; i++) {
         C.peers[i].offers = 0;
@@ -3566,129 +3899,43 @@ static bool session(void)
 }
 
 #if CONFIG_NBL_SSO
-static bool sso_sleep(int s)
+static void sso_io_show(void *ctx, const char *uri, const char *code)
 {
-    for (int t = 0; t < s * 10 && !C.stop; t++) {
-        vTaskDelay(pdMS_TO_TICKS(100));
-    }
-    return !C.stop;
+    (void)ctx;
+    sso_show(uri, code);
 }
 
-static void sso_show(const char *uri, const char *code)
+static void sso_io_err(void *ctx, const char *msg)
 {
-    strlcpy(C.st.sso_url, uri, sizeof(C.st.sso_url));
-    strlcpy(C.st.sso_code, code, sizeof(C.st.sso_code));
-    st_publish();
-    if (code[0]) {
-        char um[96];
-        snprintf(um, sizeof(um), "Open the URL (meta url) and confirm the code %.16s.", code);
-        nbl_event_post(NBL_EVT_SSO_REQUIRED, um, "code=%.16s url=%s", code, uri);
-    }
-}
-
-/* The device authorization grant (RFC 8628) with the provider management named. Shows the code
- * until a person approves it (a new one whenever it expires) and leaves the token in C.sso_jwt for
- * the next Login. Returns true with a token, false on stop or an error (last_error set). */
-static void sso_err(const char *fmt, int hs, const char *a)
-{
-    snprintf(C.st.last_error, sizeof(C.st.last_error), fmt, hs, a ? a : "");
+    (void)ctx;
+    strlcpy(C.st.last_error, msg, sizeof(C.st.last_error));
     ESP_LOGW(TAG, "%s", C.st.last_error);
     st_publish();
 }
 
+/* The device login after Login asked for it (no registration, or the login expired): shows codes
+ * until a person confirms one and leaves the token in C.sso_jwt for the next Login. Returns true
+ * with a token, false on stop or an error (last_error set). */
 static bool sso_run(void)
 {
     C.sso_needed = false;
-    char *buf = heap_caps_malloc_prefer(SSO_BUF, 2, MALLOC_CAP_SPIRAM, MALLOC_CAP_8BIT);
-    char *tok = malloc(SSO_TOKEN_CAP), *form = malloc(512);
-    nbl_sso_code_t *code = malloc(sizeof(*code));
-    bool got = false;
-    if (!buf || !tok || !form || !code) {
-        set_err("%s", "SSO: out of memory");
-        goto out;
+    renew_cancel(); /* the session is gone: a renewal's code cannot extend it any more */
+    if (C.rn_jwt) {
+        ESP_LOGI(TAG, "Logging in with the token of the renewal");
+        C.sso_jwt = C.rn_jwt; /* confirmed but not sent before the login expired: log in with it */
+        C.rn_jwt = NULL;
+        C.rn = RN_NONE;
+        renew_status();
+        return true;
     }
+    C.rn = RN_NONE;
     set_state(NBL_SSO_WAIT);
-    while (!C.stop && !got) {
-        int fl = nbl_sso_form_add(form, 512, 0, "client_id", C.sso.client_id);
-        fl = nbl_sso_form_add(form, 512, fl, "audience", C.sso.audience);
-        fl = nbl_sso_form_add(form, 512, fl, "scope", C.sso.scope);
-        char *body;
-        size_t bl;
-        int hs = fl < 0 ? -1 : nbl_sso_post(C.sso.device_ep, form, buf, SSO_BUF, &body, &bl);
-        if (hs != 200 || nbl_sso_parse_code(body, bl, code) < 0) {
-            sso_err("SSO: no device code from the identity provider (HTTP %d)%s", hs, NULL);
-            goto out;
-        }
-        ESP_LOGW(TAG, "SSO login: open %s and confirm the code %s (valid %d min)", code->uri, code->user_code,
-                 code->expires_s / 60);
-        sso_show(code->uri, code->user_code);
-        int64_t end = esp_timer_get_time() + (int64_t)code->expires_s * 1000000;
-        int interval = code->interval_s;
-        fl = nbl_sso_form_add(form, 512, 0, "client_id", C.sso.client_id);
-        fl = nbl_sso_form_add(form, 512, fl, "grant_type", "urn:ietf:params:oauth:grant-type:device_code");
-        fl = nbl_sso_form_add(form, 512, fl, "device_code", code->device_code);
-        if (fl < 0) {
-            set_err("%s", "SSO: device code too long");
-            goto out;
-        }
-        while (sso_sleep(interval) && esp_timer_get_time() < end) {
-            hs = nbl_sso_post(C.sso.token_ep, form, buf, SSO_BUF, &body, &bl);
-            if (hs == NBL_HTTPS_TOO_BIG) {
-                set_err("%s", "SSO: the identity provider's token answer is larger than 16 KB "
-                              "(a smaller scope or fewer claims are needed)");
-                goto out;
-            }
-            if (hs < 0 || hs >= 500) {
-                continue; /* the provider is not reachable now: the code stays valid */
-            }
-            if (hs == 429) {
-                interval += 5; /* rate limited: as slow_down, the code stays valid */
-                continue;
-            }
-            char err[40];
-            nbl_sso_poll_t r = nbl_sso_parse_token(body, bl, C.sso.use_id_token, tok, SSO_TOKEN_CAP, err,
-                                                   sizeof(err));
-            if (r == NBL_SSO_PENDING) {
-                continue;
-            }
-            if (r == NBL_SSO_SLOW_DOWN) {
-                interval += 5;
-                continue;
-            }
-            if (r == NBL_SSO_TOKEN) {
-                C.sso_jwt = strdup(tok);
-                got = C.sso_jwt != NULL;
-                ESP_LOGI(TAG, "SSO login confirmed, logging in");
-                break;
-            }
-            if (r == NBL_SSO_DENIED) {
-                set_err("%s", "SSO login refused at the identity provider: new code");
-                break;
-            }
-            if (r == NBL_SSO_EXPIRED) {
-                break;
-            }
-            char oe[8];
-            if (hs != 200 && nbl_json_str(body, bl, "error", oe, sizeof(oe)) == -1) {
-                continue; /* not an OAuth answer (a proxy's error page): the code stays valid */
-            }
-            sso_err("SSO: token request failed (HTTP %d, %.40s)", hs, err[0] ? err : "?");
-            goto out;
-        }
+    nbl_sso_io_t io = {.show = sso_io_show, .err = sso_io_err, .stop = &C.stop, .ctx = NULL};
+    C.sso_jwt = nbl_sso_device_login(&C.sso, &io);
+    if (C.sso_jwt) {
+        ESP_LOGI(TAG, "SSO login confirmed, logging in");
     }
-out:
-    sso_show("", "");
-    if (tok) {
-        memset(tok, 0, SSO_TOKEN_CAP);
-    }
-    if (buf) {
-        memset(buf, 0, SSO_BUF); /* the raw answer: access, ID and refresh token */
-    }
-    free(buf);
-    free(tok);
-    free(form);
-    free(code);
-    return got;
+    return C.sso_jwt != NULL;
 }
 #endif
 
@@ -3738,6 +3985,8 @@ static void ctrl_task(void *arg)
     nbl_wg_set_croutes(NULL, 0); /* no routing peer is reachable any more */
 #if CONFIG_NBL_SSO
     sso_jwt_drop(); /* a token kept for a retry */
+    renew_cancel();
+    jwt_wipe(&C.rn_jwt);
 #endif
     set_state(NBL_IDLE);
     C.task = NULL;
@@ -3883,6 +4132,21 @@ void nbl_get_status(nbl_status_t *out)
     *out = s_st_pub;
     xSemaphoreGive(s_st_mu);
     out->domain_route_fwd_ips = nbl_wg_fwd_count(); /* a word, read as is */
+}
+
+esp_err_t nbl_sso_renew(void)
+{
+#if CONFIG_NBL_SSO
+    nbl_status_t st;
+    nbl_get_status(&st);
+    if (!s_started || st.state != NBL_SYNCED || !st.sso_expires || st.sso_renewing) {
+        return ESP_ERR_INVALID_STATE;
+    }
+    C.rn_request = true; /* taken by the control task within a second */
+    return ESP_OK;
+#else
+    return ESP_ERR_NOT_SUPPORTED;
+#endif
 }
 
 void nbl_forget(void)

@@ -11,6 +11,8 @@
 //                     "Authorization: Bearer <CONFIG_EXAMPLE_OTA_TOKEN>", only to the NetBird address;
 //                     the device restarts into the new image on trial (CONFIG_NBL_OTA)
 //   POST /ota/check[?url=U]  the same token: checks CONFIG_NBL_OTA_URL (or U) for a new image now
+//   POST /sso/renew   renews the SSO login now (only to the NetBird address): the code to confirm
+//                     appears in /status (sso_url, sso_code)
 //   TCP  8081         echo server that the test policy deliberately does NOT allow
 #include <errno.h>
 #include <fcntl.h>
@@ -129,12 +131,12 @@ static esp_err_t status_get(httpd_req_t *req)
     nbl_ota_get_status(&ota);
     char buf[1600];
     snprintf(buf, sizeof(buf),
-             "{\"fw\":\"%s\",\"fw_slot\":\"%s\",\"fw_trial\":%d,\"ota\":\"%s\",\"state\":%d,\"sso_url\":\"%s\",\"sso_code\":\"%s\",\"ip\":\"%s\",\"pubkey\":\"%s\",\"signal\":%d,\"relay\":%d,\"relays\":%d,\"peers\":%d,\"peers_up\":%d,\"peers_direct\":%d,\"peers_idle\":%d,\"peers_waiting\":%d,"
+             "{\"fw\":\"%s\",\"fw_slot\":\"%s\",\"fw_trial\":%d,\"ota\":\"%s\",\"state\":%d,\"sso_url\":\"%s\",\"sso_code\":\"%s\",\"sso_expires\":%lld,\"sso_renewing\":%d,\"ip\":\"%s\",\"pubkey\":\"%s\",\"signal\":%d,\"relay\":%d,\"relays\":%d,\"peers\":%d,\"peers_up\":%d,\"peers_direct\":%d,\"peers_idle\":%d,\"peers_waiting\":%d,"
              "\"rules\":%d,\"relay_rx\":%u,\"relay_tx\":%u,\"relay_dropped\":%u,\"relay_reconnects\":%u,"
              "\"acl_pass\":%u,\"acl_drop\":%u,\"routes\":%d,\"route_rules\":%d,\"fwd_pass\":%u,\"client_routes\":%d,\"domain_routes\":%d,\"domain_route_ips\":%d,\"domain_routes_served\":%d,\"fwd_ips\":%d,\"dns_names\":%d,"
              "\"heap\":%u,\"heap_min\":%u,\"heap_largest\":%u,"
              "\"stack_ctrl\":%u,\"stack_relay\":%u,\"stack_tcpip\":%u,\"stack_main\":%u,\"stack_fwd\":%u,\"stack_httpd\":%u}\n",
-             ota.version, ota.slot, ota.trial, ota.last, st.state, st.sso_url, st.sso_code, st.ip, st.pubkey, st.signal_up, st.relay_up, st.relays, st.peers, st.peers_up, st.peers_direct, st.peers_idle, st.peers_waiting, st.acl_rules,
+             ota.version, ota.slot, ota.trial, ota.last, st.state, st.sso_url, st.sso_code, (long long)st.sso_expires, st.sso_renewing, st.ip, st.pubkey, st.signal_up, st.relay_up, st.relays, st.peers, st.peers_up, st.peers_direct, st.peers_idle, st.peers_waiting, st.acl_rules,
              (unsigned)st.relay_rx, (unsigned)st.relay_tx, (unsigned)st.relay_dropped, (unsigned)st.relay_reconnects,
              (unsigned)st.acl_pass, (unsigned)st.acl_drop, st.routes, st.route_rules, (unsigned)st.fwd_pass, st.client_routes, st.domain_routes, st.domain_route_ips, st.domain_routes_served, st.domain_route_fwd_ips, st.dns_names,
              (unsigned)esp_get_free_heap_size(),
@@ -157,13 +159,9 @@ static esp_err_t send_409(httpd_req_t *req, const char *msg)
     return httpd_resp_sendstr_chunk(req, NULL);
 }
 
-static bool ota_allowed(httpd_req_t *req)
+/* The request came to the device's NetBird address: NetBird's access policies decided who sent it. */
+static bool over_netbird(httpd_req_t *req)
 {
-    const char *tok = CONFIG_EXAMPLE_OTA_TOKEN;
-    if (!tok[0]) {
-        httpd_resp_send_err(req, HTTPD_403_FORBIDDEN, "OTA disabled (CONFIG_EXAMPLE_OTA_TOKEN is empty)");
-        return false;
-    }
     nbl_status_t st;
     nbl_get_status(&st);
     struct sockaddr_in local;
@@ -174,7 +172,20 @@ static bool ota_allowed(httpd_req_t *req)
     struct in_addr nb;
     if (getsockname(httpd_req_to_sockfd(req), (struct sockaddr *)&local, &sl) != 0 || !inet_aton(ip, &nb) ||
         local.sin_addr.s_addr != nb.s_addr) {
-        httpd_resp_send_err(req, HTTPD_403_FORBIDDEN, "OTA only over NetBird");
+        httpd_resp_send_err(req, HTTPD_403_FORBIDDEN, "only over NetBird");
+        return false;
+    }
+    return true;
+}
+
+static bool ota_allowed(httpd_req_t *req)
+{
+    const char *tok = CONFIG_EXAMPLE_OTA_TOKEN;
+    if (!tok[0]) {
+        httpd_resp_send_err(req, HTTPD_403_FORBIDDEN, "OTA disabled (CONFIG_EXAMPLE_OTA_TOKEN is empty)");
+        return false;
+    }
+    if (!over_netbird(req)) {
         return false;
     }
     char auth[96];
@@ -258,6 +269,25 @@ static esp_err_t ota_check_post(httpd_req_t *req)
         return send_409(req, "busy, on trial or OTA disabled (see /status)");
     }
     return httpd_resp_sendstr(req, "checking: see \"ota\" in /status\n");
+}
+
+/* ---- SSO login ---- */
+
+/* Starts a renewal of the SSO login. Harmless to anyone who can reach it: only a person of the
+ * peer's own user can confirm the code, management refuses anyone else's login. */
+static esp_err_t sso_renew_post(httpd_req_t *req)
+{
+    if (!over_netbird(req)) {
+        return ESP_OK;
+    }
+    esp_err_t e = nbl_sso_renew();
+    if (e == ESP_ERR_NOT_SUPPORTED) {
+        return send_409(req, "SSO disabled (CONFIG_NBL_SSO)");
+    }
+    if (e != ESP_OK) {
+        return send_409(req, "not an SSO login with a deadline, or a renewal runs already (see /status)");
+    }
+    return httpd_resp_sendstr(req, "renewing: confirm the code shown as sso_url/sso_code in /status\n");
 }
 
 static esp_err_t echo_post(httpd_req_t *req)
@@ -441,7 +471,7 @@ void app_main(void)
 
     httpd_config_t hc = HTTPD_DEFAULT_CONFIG();
     hc.stack_size = 6144; /* the default 4096 overflowed in /status (buffer, nbl_status_t, printf) */
-    hc.max_uri_handlers = 12;
+    hc.max_uri_handlers = 13;
     hc.lru_purge_enable = true; /* an upload that stalls does not keep the last socket */
     httpd_handle_t srv = NULL;
     if (httpd_start(&srv, &hc) == ESP_OK) {
@@ -455,6 +485,7 @@ void app_main(void)
             {.uri = "/resolve", .method = HTTP_GET, .handler = resolve_get},
             {.uri = "/ota", .method = HTTP_POST, .handler = ota_post},
             {.uri = "/ota/check", .method = HTTP_POST, .handler = ota_check_post},
+            {.uri = "/sso/renew", .method = HTTP_POST, .handler = sso_renew_post},
         };
         for (size_t i = 0; i < sizeof(uris) / sizeof(uris[0]); i++) {
             httpd_register_uri_handler(srv, &uris[i]);

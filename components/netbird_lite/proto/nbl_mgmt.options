@@ -25,6 +25,7 @@ management.NetworkAddress.mac             max_size:18
 
 management.LoginRequest.setupKey       max_size:64
 management.LoginRequest.jwtToken       type:FT_CALLBACK
+management.ExtendAuthSessionRequest.jwtToken type:FT_CALLBACK
 
 # Device authorization flow (SSO): a value longer than its limit fails the SSO login with a clear
 # error, nothing else depends on it. The sizes match nbl_sso_cfg_t.
