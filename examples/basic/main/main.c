@@ -14,6 +14,8 @@
 //   POST /sso/renew   renews the SSO login now (only to the NetBird address): the code to confirm
 //                     appears in /status (sso_url, sso_code)
 //   TCP  8081         echo server that the test policy deliberately does NOT allow
+//
+// The status LED (CONFIG_EXAMPLE_STATUS_LED) shows the NetBird state: see status_led.c.
 #include <errno.h>
 #include <fcntl.h>
 #include <stdio.h>
@@ -21,6 +23,7 @@
 #include <string.h>
 
 #include "esp_event.h"
+#include "status_led.h"
 #include "esp_heap_caps.h"
 #include "esp_http_server.h"
 #include "esp_log.h"
@@ -463,6 +466,7 @@ void app_main(void)
     ESP_ERROR_CHECK(nvs_flash_init());
     ESP_ERROR_CHECK(esp_netif_init());
     ESP_ERROR_CHECK(esp_event_loop_create_default());
+    status_led_start(); /* white blink until the network and clock are there */
     ESP_ERROR_CHECK(example_connect());
 #if CONFIG_EXAMPLE_CONNECT_WIFI && CONFIG_EXAMPLE_WIFI_PS_NONE
     /* Wi-Fi modem sleep adds up to one beacon interval (~100 ms) of latency per received packet. */

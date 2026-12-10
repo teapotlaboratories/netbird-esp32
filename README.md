@@ -610,6 +610,26 @@ For a device nobody can reach to power-cycle (a routing peer at a remote site):
   device is connected again, and a rejected login (`NBL_FATAL`) never triggers it.
 - The example retries Wi-Fi forever (`CONFIG_EXAMPLE_WIFI_CONN_MAX_RETRY=2147483647`). ESP-IDF's
   `example_connect()` otherwise gives up after 6 retries (about 15 s) and never tries again.
+- [SSO login](#sso-login) warnings and renewal while the tunnel works, or no login expiry at all.
+- The example's status LED (`CONFIG_EXAMPLE_STATUS_LED`, on by default for the ESP32-S3, C6 and
+  C3) tells whoever is on site what the device is doing:
+
+  | LED | Meaning |
+  |---|---|
+  | green | connected: network map and home relay |
+  | yellow | connected, but the home relay is down |
+  | green, magenta blink every 2 s | the SSO login expires within `CONFIG_NBL_SSO_WARN_H` hours |
+  | green, cyan blink every 2 s | new firmware on trial |
+  | blue, slow blink | connecting to NetBird |
+  | white, slow blink | starting: no network or clock yet |
+  | magenta, fast blink | an SSO code waits for a person (`sso_url`, `sso_code` in `/status`) |
+  | cyan, fast blink | firmware update in progress |
+  | red, double flash | login rejected (`last_error`) |
+
+  An addressable RGB LED (WS2812, `CONFIG_EXAMPLE_STATUS_LED_GPIO`: 48 on the ESP32-S3-DevKitC-1
+  v1.0 and its clones, 38 on v1.1, 8 on the C6 and C3 boards) or a plain LED
+  (`CONFIG_EXAMPLE_STATUS_LED_PLAIN`), which shows each state as its own blink pattern. On
+  YD-ESP32-S3 clones the "RGB" solder pad must be closed for the LED to work.
 
 ## Tuning
 

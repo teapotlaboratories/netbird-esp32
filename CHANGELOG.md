@@ -8,6 +8,9 @@ All notable changes to this project are documented here. The format follows
 
 ### Added
 
+- Example: status LED (`CONFIG_EXAMPLE_STATUS_LED`) for whoever is on site: connected, no
+  relay, connecting, SSO code to confirm, login expiring, firmware update or trial, login
+  rejected. WS2812 RGB LED (GPIO48 on the ESP32-S3-DevKitC-1 v1.0) or a plain LED.
 - SSO login expiry: the device reads the login's deadline that management 0.85.0 and newer send
   (`nbl_status_t.sso_expires`), warns `CONFIG_NBL_SSO_WARN_H` hours before it and renews the login
   `CONFIG_NBL_SSO_RENEW_MIN` minutes before it while the tunnel still works: a person confirms a
