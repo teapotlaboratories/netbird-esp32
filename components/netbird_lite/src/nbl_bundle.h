@@ -111,6 +111,11 @@ void nbl_anon_literal(nbl_anon_t *a, const char *s, size_t n, const char *what);
 /** Finds the Wi-Fi network names ESP-IDF's own log lines print ("wifi:connected with <SSID>,
  *  aid", the examples' "Connecting to <SSID>...") in text and registers them as literals. */
 void nbl_anon_seed_wifi(nbl_anon_t *a, const char *text, size_t n);
+/** Strict level: registers the 8-character key prefixes the log prints after "Peer ", "from ",
+ *  "to ", "-> ", "with " and "peer=" that no registered key has, so that peers which left the
+ *  map before the bundle are replaced too. Ordinary words are skipped by their shape (a prefix
+ *  needs a digit, '+', '/' or a capital after the first character). */
+void nbl_anon_seed_keys(nbl_anon_t *a, const char *text, size_t n);
 /** Copies text to out with every address (IPv4 and IPv6), MAC address, registered domain,
  *  literal and (strict) full WireGuard key replaced. Returns the output length; stops at cap - 1
  *  (always terminated): a result of cap - 1 may be cut, retry with a larger out. */

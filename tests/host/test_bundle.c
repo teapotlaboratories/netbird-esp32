@@ -285,6 +285,24 @@ static void test_anon_literal(void)
     CHECK(a.n_lit == 2 && a.full);
 }
 
+static void test_anon_seed_keys(void)
+{
+    nbl_anon_t a;
+    const char *log = "I (1) nbl: Peer Gone1abc added (100.64.1.2), lazy\n"
+                      "I (2) nbl: OFFER to Gone1abc\n"
+                      "I (3) nbl: Peer inactive for 2 min; Peer Received; from relayhost\n"
+                      "I (4) example: event 6 [warning] No routing peer previous_peer=xY+/ab12\n";
+    nbl_anon_init(&a, NBL_ANON_DEFAULT, rnd);
+    nbl_anon_seed_keys(&a, log, strlen(log));
+    CHECK(a.n_key == 0); /* default level: keys stay */
+    nbl_anon_init(&a, NBL_ANON_STRICT, rnd);
+    nbl_anon_seed_keys(&a, log, strlen(log));
+    CHECK(a.n_key == 2); /* not "inactive", "Received", "relayhos" */
+    const char *out = anon(&a, log);
+    CHECK(!strstr(out, "Gone1abc") && !strstr(out, "xY+/ab12") && strstr(out, "Peer inactive") &&
+          strstr(out, "Peer Received") && strstr(out, "from relayhost"));
+}
+
 static void test_anon_full(void)
 {
     /* a full domain table is flagged; growth: short names get long placeholders */
@@ -322,6 +340,7 @@ int main(int argc, char **argv)
     test_anon_misc();
     test_anon_ip6();
     test_anon_literal();
+    test_anon_seed_keys();
     test_anon_full();
     test_ring();
     printf("test_bundle: %d checks, %d failed\n", checks, fails);

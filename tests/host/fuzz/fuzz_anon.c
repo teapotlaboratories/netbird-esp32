@@ -67,6 +67,8 @@ int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size)
     if (!out) {
         return 0;
     }
+    nbl_anon_seed_wifi(&a, p, n); /* as bundle_build() does with the log */
+    nbl_anon_seed_keys(&a, p, n);
     size_t o = nbl_anon_text(&a, p, n, out, cap);
     if (o >= cap || out[o] != 0) {
         abort();

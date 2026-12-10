@@ -3201,6 +3201,7 @@ static uint8_t *bundle_build(const management_BundleParameters *p, size_t *zlen,
             s.n = nbl_logcap_copy(raw, raw_cap);
             if (a) {
                 nbl_anon_seed_wifi(a, raw, s.n); /* the Wi-Fi driver prints the SSID */
+                nbl_anon_seed_keys(a, raw, s.n); /* strict: peers gone from the map */
             }
             break;
         }

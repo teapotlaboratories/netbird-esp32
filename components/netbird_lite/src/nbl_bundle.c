@@ -727,6 +727,47 @@ static void seed_between(nbl_anon_t *a, const char *t, size_t n, const char *pre
     }
 }
 
+void nbl_anon_seed_keys(nbl_anon_t *a, const char *t, size_t n)
+{
+    static const char *const pre[] = {"Peer ", "peer ", "from ", "to ", "-> ", "with ", "peer="};
+    if (a->level < NBL_ANON_STRICT) {
+        return;
+    }
+    for (size_t i = 0; i < n; i++) {
+        for (size_t k = 0; k < sizeof(pre) / sizeof(pre[0]); k++) {
+            size_t pl = strlen(pre[k]);
+            if (i + pl + NBL_ANON_KEY_PREFIX > n || memcmp(t + i, pre[k], pl) != 0 ||
+                (i > 0 && is_word(t[i - 1]) && pre[k][pl - 1] == ' ' && pre[k][0] != '-')) {
+                continue;
+            }
+            const char *s = t + i + pl;
+            size_t j = 0;
+            bool shape = false;
+            while (j < NBL_ANON_KEY_PREFIX && is_b64(s[j])) {
+                shape |= (s[j] >= '0' && s[j] <= '9') || s[j] == '+' || s[j] == '/' || (j && s[j] >= 'A' && s[j] <= 'Z');
+                j++;
+            }
+            size_t e = i + pl + j;
+            if (j != NBL_ANON_KEY_PREFIX || !shape || (e < n && is_b64(t[e]))) {
+                continue;
+            }
+            bool known = false;
+            for (int q = 0; q < a->n_key && !known; q++) {
+                known = !memcmp(a->key_from[q], s, NBL_ANON_KEY_PREFIX);
+            }
+            if (!known) {
+                /* a key of which only the prefix is known: the rest can never match text */
+                char k44[45];
+                memcpy(k44, s, NBL_ANON_KEY_PREFIX);
+                memset(k44 + NBL_ANON_KEY_PREFIX, '.', 43 - NBL_ANON_KEY_PREFIX);
+                k44[43] = '=';
+                k44[44] = 0;
+                nbl_anon_key(a, k44);
+            }
+        }
+    }
+}
+
 void nbl_anon_seed_wifi(nbl_anon_t *a, const char *text, size_t n)
 {
     seed_between(a, text, n, "wifi:connected with ", ", aid");

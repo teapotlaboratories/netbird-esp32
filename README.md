@@ -433,7 +433,7 @@ failed.
   zones, search and match domains are replaced at both levels, and so is the Wi-Fi network name
   the Wi-Fi driver logs; the strict level replaces internal addresses (RFC 1918, CGNAT,
   link-local), peer names under NetBird's domains, the device's name and every key it knows
-  (also the 8-character form the log prints) too. The same value gets the same placeholder
+  (also the 8-character form the log prints, including that of peers no longer in the map) too. The same value gets the same placeholder
   throughout the bundle. NetBird's own domains (`netbird.selfhosted`, `netbird.cloud`) stay, as
   in the official client. If a table runs full (96 domains, 96 IPv4 and 32 IPv6 addresses), the
   rest may stay readable and the device logs it.
