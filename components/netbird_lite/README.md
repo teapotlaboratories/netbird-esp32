@@ -8,7 +8,7 @@ and no VPN gateway in front of it.
 > netbird-lite is an independent project. It is not affiliated with or endorsed by NetBird GmbH.
 
 Documentation, measurements, test setup and protocol notes:
-https://github.com/insight-it-gmbh/netbird-esp32
+https://github.com/teapotlaboratories/netbird-esp32
 
 ## Usage
 
@@ -34,9 +34,10 @@ NetBird address, the peer count and relay/firewall counters; `nbl_set_event_cb()
 
 ## Footprint
 
-Measured with ESP-IDF 5.4.1 and `-Os`: 54 KB of flash on ESP32, 63 KB on ESP32-C6. While connected
-about 65 KB of heap (both task stacks and two TLS connections included) plus 21 KB of static RAM.
-On an ESP32-C6 over Wi-Fi: 46-50 ms ping and 143-146 kB/s for a 200 KB download through the relay.
+With ESP-IDF 5.4.1, `-Os` and the example's settings (direct connections, routing, DNS, SSO,
+firmware updates and hawkBit included): about 104 KB of flash on ESP32, 123 KB on ESP32-C6, plus
+18 KB of static RAM. Most features can be left out in Kconfig. Release 0.2.0 measured 46-50 ms
+ping and 143-146 kB/s for a 200 KB download through the relay on an ESP32-C6 over Wi-Fi.
 
 ## Limits
 
@@ -54,12 +55,16 @@ On an ESP32-C6 over Wi-Fi: 46-50 ms ping and 143-146 kB/s for a 200 KB download 
   certificate checks do not.
 - Remote jobs: debug bundles from the dashboard with `CONFIG_NBL_REMOTE_JOBS` (status, network map,
   settings, last log lines; anonymized on request), refused without it.
-- Inbound filtering only. Policies with port ranges do not reach the device.
+- Firmware updates (`CONFIG_NBL_OTA`): an image uploaded over NetBird or pulled from a URL, or
+  assigned in an Eclipse hawkBit server (`CONFIG_NBL_HAWKBIT`); signed images, trial and
+  rollback.
+- Inbound filtering only (port ranges included).
 - At most `CONFIG_NBL_MAX_PEERS` connections at a time (default 4, up to 250); further peers of
   the network map (`CONFIG_NBL_MAP_PEERS`) wait and get a slot when they offer a connection or the
   device sends to them.
 
-Tested against a self-hosted NetBird v0.80.0 on ESP32-C6 hardware and on ESP32 under QEMU.
+Tested against self-hosted NetBird v0.80.0 to v0.85.0 on ESP32-C6 and ESP32-S3 hardware and on
+ESP32 under QEMU.
 
 ## License
 
@@ -67,4 +72,8 @@ Apache-2.0, see `LICENSE`. If you distribute netbird-lite or a modified version 
 `NOTICE` file with it (section 4 of the license). Releases up to 0.2.0 were published under the
 MIT license. Vendored third-party code and its licences are listed in `THIRD_PARTY_NOTICES.md`.
 
-Copyright © 2026 Insight-IT GmbH, Berlin — https://www.insight-it.de
+netbird-lite was originally developed by Insight-IT GmbH, Berlin, up to release 0.3.0; this
+version is changed and extended by Teapot Laboratories (see `CHANGELOG.md`).
+
+Copyright © 2026 Insight-IT GmbH, Berlin — https://www.insight-it.de (netbird-lite up to 0.3.0)
+Copyright © 2026 Teapot Laboratories (changes since 0.3.0)

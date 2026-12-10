@@ -2,17 +2,16 @@
 
 **A NetBird client for ESP32 microcontrollers.**
 
-[![CI](https://github.com/insight-it-gmbh/netbird-esp32/actions/workflows/ci.yml/badge.svg)](https://github.com/insight-it-gmbh/netbird-esp32/actions/workflows/ci.yml)
+[![CI](https://github.com/teapotlaboratories/netbird-esp32/actions/workflows/ci.yml/badge.svg)](https://github.com/teapotlaboratories/netbird-esp32/actions/workflows/ci.yml)
 [![License: Apache-2.0](https://img.shields.io/badge/License-Apache_2.0-blue.svg)](LICENSE)
 [![ESP-IDF 5.x](https://img.shields.io/badge/ESP--IDF-5.x-E7352C.svg)](https://github.com/espressif/esp-idf)
-[![Component Registry](https://components.espressif.com/components/insight-it-gmbh/netbird_lite/badge.svg)](https://components.espressif.com/components/insight-it-gmbh/netbird_lite)
-[![Made by Insight-IT GmbH](https://img.shields.io/badge/Made%20by-Insight--IT%20GmbH-9DCD5A.svg)](https://www.insight-it.de)
 
 netbird-lite puts an ESP32 into a [NetBird](https://netbird.io) network as a regular peer. Other
 peers reach it under its NetBird IP, NetBird access policies decide who may talk to it, and it
 needs no port forwarding, no public IP and no VPN gateway in front of it. It is an ESP-IDF
-component written in C: 54 KB of flash on ESP32 and 63 KB on ESP32-C6, and while connected
-about 65 KB of heap (both task stacks and two TLS connections included) plus 21 KB of static RAM.
+component written in C: with the example's settings (direct connections, routing, DNS, SSO,
+firmware updates and hawkBit included) about 104 KB of flash on ESP32 and 123 KB on ESP32-C6,
+plus 18 KB of static RAM (ESP-IDF 5.4.1, `-Os`). Most features can be left out in Kconfig.
 
 > netbird-lite is an independent project. It is not affiliated with or endorsed by NetBird GmbH.
 
@@ -24,8 +23,10 @@ ESP32 has been a long-standing community request
 ([netbirdio/netbird#7976](https://github.com/netbirdio/netbird/discussions/7976)). netbird-lite
 implements the part of the protocol a small device needs, and nothing else.
 
-We built it because we wanted small devices in our own NetBird network, and released it under
-the Apache-2.0 license in case it is useful to you too.
+netbird-lite was first developed and published by Insight-IT GmbH (up to release 0.3.0). This
+repository, maintained by Teapot Laboratories, continues it on its own: direct connections,
+routing peer and exit node, routes of other peers, NetBird names, SSO, lazy connections, debug
+bundles, firmware updates and hawkBit were added here. It is not merged back into the original.
 
 ## What it does
 
@@ -89,9 +90,11 @@ relay connection drops.
 
 ## Measured performance
 
-ESP32-C6 (Wi-Fi, no PSRAM) and ESP32 under QEMU, ESP-IDF 5.4.1, `-Os`, against a self-hosted
-NetBird v0.80.0. Ping and transfers from another peer through the relay; the plain network round
-trip from that peer to the relay server is 17 ms.
+Release 0.2.0 on an ESP32-C6 (Wi-Fi, no PSRAM) and on ESP32 under QEMU, ESP-IDF 5.4.1, `-Os`,
+against a self-hosted NetBird v0.80.0. Ping and transfers from another peer through the relay;
+the plain network round trip from that peer to the relay server is 17 ms. The client has grown
+since (the example image is now about 1 MB on the ESP32-C6); relayed latency and throughput
+are set by the relay path and the TCP settings below, not by its size.
 
 | | ESP32-C6, Wi-Fi | ESP32 in QEMU, Ethernet |
 |---|---|---|
@@ -115,11 +118,11 @@ see [Tuning](#tuning).
 ## Quick start
 
 Requirements: ESP-IDF 5.x (developed with 5.4.1), a NetBird management server (tested:
-self-hosted v0.80.0), a setup key (or a user who confirms an [SSO login](#sso-login)), and a
+self-hosted v0.80.0 to v0.85.0), a setup key (or a user who confirms an [SSO login](#sso-login)), and a
 policy that lets your other peers reach the device.
 
 ```bash
-git clone https://github.com/insight-it-gmbh/netbird-esp32.git
+git clone https://github.com/teapotlaboratories/netbird-esp32.git
 cd netbird-esp32/examples/basic
 cat > sdkconfig.defaults.local <<'EOF'
 CONFIG_EXAMPLE_NB_MGMT_URL="https://netbird.example.com"
@@ -145,20 +148,14 @@ $ curl http://<device-netbird-ip>/status
 
 ## Using the component
 
-The component is published in the
-[ESP Component Registry](https://components.espressif.com/components/insight-it-gmbh/netbird_lite):
-
-```bash
-idf.py add-dependency "insight-it-gmbh/netbird_lite^0.3.0"
-```
-
-Or add it as a git dependency (`main/idf_component.yml`):
+Add it as a git dependency (`main/idf_component.yml`):
 
 ```yaml
 dependencies:
   netbird_lite:
-    git: https://github.com/insight-it-gmbh/netbird-esp32.git
+    git: https://github.com/teapotlaboratories/netbird-esp32.git
     path: components/netbird_lite
+    version: main
 ```
 
 or copy `components/netbird_lite` into your project's `components/` directory. Then:
@@ -724,12 +721,12 @@ The settings, all in the example's `sdkconfig.defaults`:
 
 | Level | What | How |
 |---|---|---|
-| Host | unit tests for the parsers (WebSocket, relay messages, gRPC framing, ACL, HTTP/2 + HPACK incl. RFC 7541 test vectors), built with ASan + UBSan | `tests/host/run.sh` |
+| Host | unit tests for every platform-independent part (WebSocket, relay messages, gRPC framing, HTTP/2 + HPACK incl. RFC 7541 test vectors, firewall and network map, STUN and ICE, SSO, peer metadata, debug bundles, hawkBit answers), built with ASan + UBSan | `tests/host/run.sh` |
 | Host | libFuzzer targets for every parser that sees server data, plus regression inputs | `tests/host/run.sh 60` (seconds per target) |
 | QEMU | ESP32 with emulated Ethernet against a real NetBird server | `tools/build.sh qemu && tools/qemu_run.sh 300` |
 | End to end | ping, HTTP, echo, 200 KB transfer with SHA-256, closed port really closed, ACL counters | `tools/e2e_test.sh <device-ip>` |
 | Soak | ping + checksummed transfers over time | `tools/soak.sh <device-ip> <minutes>` |
-| Hardware | the same end-to-end and soak tests on an ESP32-C6 | — |
+| Hardware | the same end-to-end and soak tests on an ESP32-C6 and an ESP32-S3 | — |
 
 `tools/nb_testenv.py` creates a matching test setup in a NetBird account through the REST API
 (group, policies, reusable setup key) and removes it again.
@@ -790,22 +787,6 @@ Issues and pull requests are welcome. Please run `tests/host/run.sh` before send
 new parsers host-testable (no ESP-IDF headers) and add a fuzz target for anything that parses
 data from the network. See [CONTRIBUTING.md](CONTRIBUTING.md).
 
-## About the authors
-
-<a href="https://www.insight-it.de">
-  <img src=".assets/brand.png" alt="Insight-IT GmbH" height="60">
-</a>
-
-**[Insight-IT GmbH](https://www.insight-it.de)** is an IT service provider in Berlin, Germany.
-For over 20 years serving companies, public clients, and government organizations: since 2002,
-from Berlin, operated exclusively in Germany.
-
-Built and maintained by **[Dominic Ballenthin](https://github.com/subbie5000)**.
-
-[![Website](https://img.shields.io/badge/Website-insight--it.de-9DCD5A?style=flat-square&logo=firefoxbrowser&logoColor=white)](https://www.insight-it.de)
-[![LinkedIn](https://img.shields.io/badge/LinkedIn-Insight--IT-0A66C2?style=flat-square&logo=linkedin&logoColor=white)](https://www.linkedin.com/company/insight-it-gmbh/)
-[![GitHub](https://img.shields.io/badge/GitHub-insight--it--gmbh-181717?style=flat-square&logo=github&logoColor=white)](https://github.com/insight-it-gmbh)
-
 ## License
 
 Apache-2.0, see [LICENSE](LICENSE). If you distribute netbird-lite or a modified version of it, keep
@@ -816,4 +797,9 @@ published under the MIT license. Third-party components and their licences are l
 NetBird is developed by NetBird GmbH. WireGuard and the WireGuard logo are registered trademarks
 of Jason A. Donenfeld. This project is not affiliated with either.
 
-Copyright © 2026 Insight-IT GmbH, Berlin — Dominic Ballenthin.
+netbird-lite was originally developed by Insight-IT GmbH, Berlin (Dominic Ballenthin), up to
+release 0.3.0. This repository changes and extends it; the changes are listed in
+[CHANGELOG.md](CHANGELOG.md) and the git history.
+
+Copyright © 2026 Insight-IT GmbH, Berlin — Dominic Ballenthin (netbird-lite up to 0.3.0).
+Copyright © 2026 Teapot Laboratories (changes since 0.3.0).

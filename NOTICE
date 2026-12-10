@@ -4,6 +4,12 @@ Copyright 2026 Insight-IT GmbH, Berlin, Germany (https://www.insight-it.de)
 This product includes netbird-lite, developed by Insight-IT GmbH:
 https://github.com/insight-it-gmbh/netbird-esp32
 
+Changes since netbird-lite 0.3.0:
+Copyright 2026 Teapot Laboratories
+https://github.com/teapotlaboratories/netbird-esp32
+The files changed since 0.3.0 are recorded in CHANGELOG.md and in the git history of that
+repository.
+
 netbird-lite contains third-party code:
 - wireguard-lwip, Copyright (c) 2021 Daniel Hope (www.floorsense.nz), BSD-3-Clause
 - X25519 from STROBE, Copyright (c) 2015-2016 Cryptography Research, Inc., MIT

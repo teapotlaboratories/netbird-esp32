@@ -8,6 +8,10 @@ All notable changes to this project are documented here. The format follows
 
 ### Changed
 
+- Maintained by Teapot Laboratories from here on (repository teapotlaboratories/netbird-esp32);
+  releases up to 0.3.0 were developed and published by Insight-IT GmbH. No longer published in
+  the ESP Component Registry: use the component as a git dependency. README and component README
+  brought up to date (sizes, tested versions, port ranges).
 - Example: the firmware version is `<component version>+g<commit>` (`.dirty` for uncommitted
   changes), e.g. `0.3.0+gc8ab726`, instead of `git describe` (`v0.3.0-40-gc8ab726`).
 
@@ -211,6 +215,6 @@ First public release. Developed by Insight-IT GmbH.
 - The device key is never replaced silently after an NVS read error; optional entropy source for
   key generation on boards without Wi-Fi/Bluetooth (`CONFIG_NBL_KEYGEN_ENTROPY_SOURCE`).
 
-[0.2.0]: https://github.com/insight-it-gmbh/netbird-esp32/releases/tag/v0.2.0
+[0.2.0]: https://github.com/teapotlaboratories/netbird-esp32/tree/v0.2.0
 
-[0.3.0]: https://github.com/insight-it-gmbh/netbird-esp32/releases/tag/v0.3.0
+[0.3.0]: https://github.com/teapotlaboratories/netbird-esp32/tree/v0.3.0
