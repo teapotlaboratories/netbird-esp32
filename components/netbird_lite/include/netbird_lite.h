@@ -199,7 +199,8 @@ typedef struct {
 /** Called for every event in the task that produced it: the client's control task, a task in
  *  getaddrinfo() (nameserver events) or the esp_timer task (offline reboot, right before the
  *  restart). Keep it short and non-blocking (set a flag, an LED, post to a queue). NULL removes
- *  it. Can be set before nbl_start(). */
+ *  it. Can be set before nbl_start(). Events of different tasks can arrive out of sequence
+ *  order (ev->seq is the order). */
 typedef void (*nbl_event_cb_t)(const nbl_event_t *ev, void *arg);
 void nbl_set_event_cb(nbl_event_cb_t cb, void *arg);
 /** Copies up to max of the last NBL_EVENT_HISTORY events, oldest first. Thread-safe. */

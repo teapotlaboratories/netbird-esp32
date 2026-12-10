@@ -410,7 +410,9 @@ reference backend (`CONFIG_NBL_H2_NGHTTP2`).
   `agentVersion` (5) is below 0.45.0 (after a `v`/`a` prefix and before a `-`; `development`,
   `dev-`, `ci-` count as new; commit hashes as old) get a permanent connection.
 - A lazy peer starts with an activity listener and no offer. Outgoing traffic, or any signal
-  message from the peer other than `GO_IDLE`, opens the connection. The inactivity manager
+  message from the peer other than `GO_IDLE`, opens the connection. netbird-lite differs here:
+  only an `OFFER` or `ANSWER` with a relay address wakes an idle peer; a `CANDIDATE` for an
+  idle peer is dropped (the remote sends its candidates again after the offer that follows). The inactivity manager
   checks once a minute (userspace WireGuard only) when the last transport packet with data
   arrived from the peer (keepalives are 32 bytes and do not count); after 15 minutes
   (`NB_LAZY_CONN_INACTIVITY_THRESHOLD`, at least 1 minute) it closes the connection and sends
@@ -478,9 +480,12 @@ reference backend (`CONFIG_NBL_H2_NGHTTP2`).
   proofs (20), `sysHardwareUUID` (21). Management ignores `core` (4).
 - Upstream lists interfaces that are up and have a MAC address (so not wt0 or loopback), and
   skips loopback, link-local and multicast addresses. The netbird-lite equivalent: lwIP netifs
-  that are up with a 6-byte MAC, IPv4 only.
+  that are up with a 6-byte MAC, IPv4 only, at most 4 (`NBL_META_ADDRS`).
 - The flags are only shown (REST `local_flags`), except `serverSSHAllowed`, which goes to other
-  peers; management does not use them to decide what it sends. The REST API does not return
+  peers, and `disableIPv6`, which together with the IPv6 overlay capability decides whether
+  management sends the peer IPv6 addresses (`Peer.SupportsIPv6`). netbird-lite sends
+  `disableIPv6` and no capabilities, so it never gets them; the other flags do not change what
+  management sends. The REST API does not return
   product, manufacturer, `disableIPv6` or the environment; they are in the store
   (`peers.meta_*`).
 - `SyncMeta` (`EncryptedMessage` with `SyncMetaRequest{meta=1}`, answer `Empty`): management
@@ -489,7 +494,8 @@ reference backend (`CONFIG_NBL_H2_NGHTTP2`).
 - Posture checks (`management/server/posture/`): network range matches `NetworkAddresses` plus
   the connection IP; the OS version check returns true for an unknown `goOS`; process checks
   return an error for one (the peer fails the check); NetBird version uses `netbirdVersion` up to
-  the first `-`/`+`.
+  the first `-` (`version.sanitizeVersion`); hashicorp/go-version ignores the `+` build metadata
+  left in it, so `0.85.0+netbird-lite...` compares as 0.85.0.
 - Tested on the ESP32-S3 (2026-12-09) against the test server: the store had the address, MAC,
   serial, product, manufacturer and flags; a policy with a network range check (Default policy
   off) gave the device its peer for allow 10.66.0.0/24 and none for allow 10.99.0.0/24 or deny

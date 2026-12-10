@@ -391,7 +391,7 @@ checks with it:
 | Field | Value |
 |---|---|
 | Name, OS, versions | hostname, `FreeRTOS`, the ESP-IDF version, `0.85.0+netbird-lite.<version>` |
-| Network addresses | IPv4 address with prefix length and MAC of each interface that is up and has a MAC (station, SoftAP, Ethernet; not the NetBird one), e.g. `10.66.0.191/24`, `10:20:ba:4d:f8:e0` |
+| Network addresses | IPv4 address with prefix length and MAC of each interface that is up and has a MAC (station, SoftAP, Ethernet; not the NetBird one; at most 4), e.g. `10.66.0.191/24`, `10:20:ba:4d:f8:e0` |
 | Product, manufacturer, serial | `ESP32-S3 rev 0.2`, `Espressif`, the factory MAC (`1020ba4df8e0`) |
 | Settings flags | IPv6 off; client routes, serving routes, DNS and firewall off when the build leaves them out; lazy connections on with `CONFIG_NBL_LAZY_ON` |
 
@@ -482,7 +482,9 @@ int n = nbl_get_events(ev, NBL_EVENT_HISTORY);   /* the last 10, oldest first */
 Each event has a sequence number, the uptime, the wall-clock time (0 before the clock is set),
 the official client's message where it has the event, a message for a person and the metadata as
 `key=value` text. The callback runs in the task that produced the event: the client's task,
-a task that called `getaddrinfo()` (nameserver events) or the timer task (offline reboot). As
+a task that called `getaddrinfo()` (nameserver events) or the timer task (offline reboot), so
+events from different tasks can reach the callback in another order than their sequence
+numbers; `nbl_get_events()` is always in order. As
 in the official client, an idle lazy routing peer counts as available (its loss is noticed only
 once there is traffic for it), and nameserver health is learned from queries: a group nobody asks
 is never reported. A route's peer change counts only once the route had a reachable peer, so
