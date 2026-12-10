@@ -165,8 +165,9 @@ typedef enum {
 typedef enum {
     NBL_EVT_CONNECTED = 0,      /* CONNECTIVITY INFO: logged in, first network map of a session */
     NBL_EVT_DISCONNECTED,       /* CONNECTIVITY WARNING: the session with management ended (meta: error) */
-    NBL_EVT_LOGIN_REJECTED,     /* AUTHENTICATION ERROR: state NBL_FATAL (meta: error) */
-    NBL_EVT_SSO_REQUIRED,       /* AUTHENTICATION WARNING: a person has to confirm a code (meta: url, code) */
+    NBL_EVT_LOGIN_REJECTED,     /* AUTHENTICATION ERROR: state NBL_FATAL, also a key that cannot be
+                                   loaded (meta: error) */
+    NBL_EVT_SSO_REQUIRED,       /* AUTHENTICATION WARNING: a person has to confirm a code (meta: code, url) */
     NBL_EVT_SIGNAL_UP,          /* CONNECTIVITY INFO: signal stream registered */
     NBL_EVT_SIGNAL_DOWN,        /* CONNECTIVITY WARNING */
     NBL_EVT_RELAY_UP,           /* CONNECTIVITY INFO: the home relay */
@@ -192,7 +193,7 @@ typedef struct {
     int64_t time;          /* wall clock (seconds since 1970), 0 if not set yet */
     char message[40];      /* the official client's text where it has the event */
     char user_message[96]; /* for a person, "" if none */
-    char meta[112];        /* "key=value key=value" */
+    char meta[224];        /* "key=value key=value"; the last value may contain spaces */
 } nbl_event_t;
 
 /** Called for every event in the task that produced it: the client's control task, a task in

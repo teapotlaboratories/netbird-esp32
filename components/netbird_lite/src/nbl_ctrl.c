@@ -279,8 +279,9 @@ static struct {
 #endif
     nbl_cr_sel_t cr_sel[CR_CANDS];
     int n_cr_sel;
-    struct {             /* per chosen group: had a reachable peer, reported without one */
-        uint32_t group;
+    struct {             /* per chosen route: had a reachable peer, reported without one */
+        uint32_t group, net;
+        uint8_t prefix;
         bool armed, down;
         int64_t since_us;
         char peer[9];    /* key prefix of the last chosen peer */
@@ -393,7 +394,7 @@ static void set_state(nbl_state_t s)
                        C.st.last_error);
     }
     if (s == NBL_FATAL && prev != NBL_FATAL) {
-        nbl_event_post(NBL_EVT_LOGIN_REJECTED, "The login was rejected: check the setup key or the peer.",
+        nbl_event_post(NBL_EVT_LOGIN_REJECTED, "NetBird cannot log in until this is fixed (see meta error).",
                        "error=%s", C.st.last_error);
     }
 }
@@ -1879,12 +1880,20 @@ static void croutes_avail(const nbl_cr_peer_t *ps, int64_t now_us)
         const nbl_cr_sel_t *s = &C.cr_sel[i];
         const peer_t *p = &C.peers[s->peer];
         int e = -1;
-        for (int j = n; j < C.n_cr_avail && e < 0; j++) {
-            e = C.cr_avail[j].group == s->group ? j : -1;
+        for (int j = n; j < C.n_cr_avail && e < 0; j++) { /* one choice: a group's network */
+            const __typeof__(C.cr_avail[0]) *c = &C.cr_avail[j];
+            e = c->group == s->group && c->net == s->net && c->prefix == s->prefix ? j : -1;
         }
         if (e < 0) {
-            e = C.n_cr_avail < (int)(sizeof(C.cr_avail) / sizeof(C.cr_avail[0])) ? C.n_cr_avail++ : n;
+            /* a new choice: a free entry, or the last one (not one of the choices before it) */
+            int cap = (int)(sizeof(C.cr_avail) / sizeof(C.cr_avail[0]));
+            e = C.n_cr_avail < cap ? C.n_cr_avail++ : cap - 1;
+            if (e < n) {
+                continue; /* more choices than entries: not tracked */
+            }
             C.cr_avail[e].group = s->group;
+            C.cr_avail[e].net = s->net;
+            C.cr_avail[e].prefix = s->prefix;
             C.cr_avail[e].armed = C.cr_avail[e].down = false;
             C.cr_avail[e].since_us = 0;
             C.cr_avail[e].peer[0] = 0;
@@ -1903,7 +1912,9 @@ static void croutes_avail(const nbl_cr_peer_t *ps, int64_t now_us)
                            p->key);
         }
         strlcpy(a->peer, p->key, sizeof(a->peer));
-        if (ps[s->peer].up || p->idle) { /* heard from recently, as for the choice */
+        if (ps[s->peer].up || (p->idle && a->armed)) {
+            /* heard from recently (as for the choice); an idle lazy peer counts as available, as
+             * upstream, but only arms the route once it was reachable */
             a->armed = true;
             a->down = false;
             a->since_us = 0;
@@ -3532,8 +3543,8 @@ static void sso_show(const char *uri, const char *code)
     st_publish();
     if (code[0]) {
         char um[96];
-        snprintf(um, sizeof(um), "Confirm code %.16s at %.60s", code, uri);
-        nbl_event_post(NBL_EVT_SSO_REQUIRED, um, "url=%.80s code=%.16s", uri, code);
+        snprintf(um, sizeof(um), "Open the URL (meta url) and confirm the code %.16s.", code);
+        nbl_event_post(NBL_EVT_SSO_REQUIRED, um, "code=%.16s url=%s", code, uri);
     }
 }
 

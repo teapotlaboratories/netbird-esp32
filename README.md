@@ -455,14 +455,14 @@ screen needs to signal:
 |---|---|---|---|
 | `NBL_EVT_CONNECTED` | info | logged in, first network map of a session | `ip` |
 | `NBL_EVT_DISCONNECTED` | warning | the session with management ended; the client reconnects by itself | `error` |
-| `NBL_EVT_LOGIN_REJECTED` | error | state `NBL_FATAL` (setup key refused, peer blocked) | `error` |
-| `NBL_EVT_SSO_REQUIRED` | warning | [SSO login](#sso-login): a person has to confirm a code | `url`, `code` |
+| `NBL_EVT_LOGIN_REJECTED` | error | state `NBL_FATAL` (setup key refused, peer blocked, a stored key that cannot be loaded) | `error` |
+| `NBL_EVT_SSO_REQUIRED` | warning | [SSO login](#sso-login): a person has to confirm a code | `code`, `url` (whole) |
 | `NBL_EVT_SIGNAL_UP` / `_DOWN` | info / warning | signal stream registered / lost | `server` |
 | `NBL_EVT_RELAY_UP` / `_DOWN` | info / warning | home relay connected / lost | `relays` |
 | `NBL_EVT_NETMAP_UPDATED` | info | "Network map updated", each map | `serial`, `peers`, `rules` |
 | `NBL_EVT_ROUTE_PEER_CHANGED` | warning | "Routing peer changed" for a route or domain route | `network`, `previous_peer`, `peer` |
 | `NBL_EVT_ROUTE_NO_PEER` | warning | "No routing peer available": the chosen routing peer not heard from for 70 s (40 s, then 30 s) and no other one, or gone from the map | `network`, `previous_peer` |
-| `NBL_EVT_DNS_UNREACHABLE` / `_RECOVERED` | warning / info | "Nameserver group unreachable" / "recovered": none of a group's servers answered a query / one answers again | `upstreams` |
+| `NBL_EVT_DNS_UNREACHABLE` / `_RECOVERED` | warning / info | "Nameserver group unreachable" / "recovered": none of a group's servers replied to queries for 30 s (two at least) / one replies again | `upstreams` |
 | `NBL_EVT_REMOTE_JOB` / `_FAILED` | info / warning | a [remote job](#remote-jobs-debug-bundles) done / failed or refused | `job`, `upload_key` or `reason` |
 | `NBL_EVT_OFFLINE_REBOOT` | critical | [offline reboot](#unattended-devices), right before the restart | `offline_min`, `reboot` |
 

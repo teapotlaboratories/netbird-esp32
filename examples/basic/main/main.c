@@ -93,7 +93,7 @@ static esp_err_t events_get(httpd_req_t *req)
     size_t o = 0;
     buf[o++] = '[';
     for (int i = 0; i < n; i++) {
-        char msg[200], um[200], meta[240];
+        char msg[200], um[200], meta[480];
         json_esc(msg, sizeof(msg), ev[i].message);
         json_esc(um, sizeof(um), ev[i].user_message);
         json_esc(meta, sizeof(meta), ev[i].meta);

@@ -193,9 +193,12 @@ typedef struct {
 /* Asks one server for the A records of name: the query is sent again every resend_us until
  * timeout_us. Up to cap addresses into out[], *n of them. */
 static nbl_dns_ans_t ask(io_t *w, uint32_t ip, uint16_t port, const char *name, int64_t timeout_us,
-                         int64_t resend_us, uint32_t *out, int cap, int *n)
+                         int64_t resend_us, uint32_t *out, int cap, int *n, bool *replied)
 {
     *n = 0;
+    if (replied) {
+        *replied = false;
+    }
     int ql = nbl_dns_query(w->q, sizeof(w->q), (uint16_t)esp_random(), name);
     int s = ql < 0 ? -1 : socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP);
     if (s < 0) {
@@ -217,6 +220,9 @@ static nbl_dns_ans_t ask(io_t *w, uint32_t ip, uint16_t port, const char *name, 
         socklen_t fl = sizeof(from);
         int k = recvfrom(s, w->a, sizeof(w->a), 0, (struct sockaddr *)&from, &fl);
         if (k > 0 && from.sin_addr.s_addr == ip && from.sin_port == to.sin_port) {
+            if (replied) {
+                *replied = true; /* reachable, whatever it says (SERVFAIL, truncated) */
+            }
             r = nbl_dns_answer_all(w->a, (size_t)k, w->q, (size_t)ql, out, cap, n); /* others: keep waiting */
         }
     }
@@ -296,37 +302,61 @@ static void plan(work_t *w, const char *name)
  * servers answers, and one when it answers again. Keyed by the group's first server, so it
  * survives a new network map with the same group. */
 #define NS_HEALTH 8
+#define NS_DOWN_US (30LL * 1000000) /* failing this long (and twice) before it is reported */
 static struct {
-    uint32_t ip;
-    uint16_t port;
+    uint32_t key;     /* hash of the group's servers, 0 = free */
     bool down;
+    uint8_t fails;
+    int64_t fail_since;
+    uint32_t used;    /* for replacing the least recently used entry */
 } s_health[NS_HEALTH];
+static uint32_t s_health_clock;
 static portMUX_TYPE s_health_lock = portMUX_INITIALIZER_UNLOCKED;
 
+/* Nameserver group health, as the official client reports it: an event when none of the group's
+ * servers replied to queries for NS_DOWN_US (one lost datagram is no outage), and one when a
+ * server replies again. Keyed by all of the group's servers, so it survives a new map. */
 static void ns_health(const cand_t *c, bool answered)
 {
     if (!c->n_ip) {
         return;
     }
-    int e = -1, free_e = -1;
+    uint32_t key = 2166136261u;
+    for (int k = 0; k < c->n_ip; k++) {
+        key = (key ^ c->ip[k]) * 16777619u;
+        key = (key ^ c->port[k]) * 16777619u;
+    }
+    key |= 1; /* never 0 */
+    int64_t now = esp_timer_get_time();
     bool changed = false;
     taskENTER_CRITICAL(&s_health_lock);
+    int e = -1, victim = 0;
     for (int i = 0; i < NS_HEALTH && e < 0; i++) {
-        if (s_health[i].ip == c->ip[0] && s_health[i].port == c->port[0]) {
+        if (s_health[i].key == key) {
             e = i;
-        } else if (free_e < 0 && !s_health[i].down) {
-            free_e = i;
+        } else if (s_health[i].used < s_health[victim].used) {
+            victim = i;
         }
     }
-    if (e < 0 && !answered && free_e >= 0) {
-        e = free_e;
-        s_health[e].ip = c->ip[0];
-        s_health[e].port = c->port[0];
-        s_health[e].down = false;
+    if (e < 0 && !answered) {
+        e = victim;
+        s_health[e] = (__typeof__(s_health[0])){.key = key};
     }
-    if (e >= 0 && s_health[e].down == answered) {
-        s_health[e].down = !answered;
-        changed = true;
+    if (e >= 0) {
+        s_health[e].used = ++s_health_clock;
+        if (answered) {
+            changed = s_health[e].down;
+            s_health[e].down = false;
+            s_health[e].fails = 0;
+            s_health[e].fail_since = 0;
+        } else if (!s_health[e].down) {
+            if (!s_health[e].fails++) {
+                s_health[e].fail_since = now;
+            }
+            if (s_health[e].fails >= 2 && now - s_health[e].fail_since >= NS_DOWN_US) {
+                s_health[e].down = changed = true;
+            }
+        }
     }
     taskEXIT_CRITICAL(&s_health_lock);
     if (!changed) {
@@ -367,14 +397,16 @@ static nbl_dns_ans_t ns_resolve(const char *name, uint32_t *ip)
         bool answered = false;
         for (int k = 0; k < c->n_ip; k++) {
             int n;
-            nbl_dns_ans_t r = ask(&w->io, c->ip[k], c->port[k], c->name, NS_TIMEOUT_US, NS_TIMEOUT_US, ip, 1, &n);
+            bool replied;
+            nbl_dns_ans_t r =
+                ask(&w->io, c->ip[k], c->port[k], c->name, NS_TIMEOUT_US, NS_TIMEOUT_US, ip, 1, &n, &replied);
+            answered |= replied;
             if (r == NBL_DNS_ANS_NONE && c->match) {
                 res = r; /* final for a match domain; for a search domain or the primary group: next */
             } else if (r == NBL_DNS_ANS_A) {
                 res = r;
             }
             if (r != NBL_DNS_ANS_FAIL) {
-                answered = true;
                 break; /* the server answered: no other server of the group is asked */
             }
         }
@@ -434,7 +466,7 @@ static int dr_resolve(const char *name, uint32_t *ip)
     io_t *w = calloc(1, sizeof(*w));
     uint32_t ips[DR_MAX_IPS];
     int n = 0;
-    nbl_dns_ans_t r = w ? ask(w, peer, port, q, DR_TIMEOUT_US, DR_RESEND_US, ips, DR_MAX_IPS, &n) : NBL_DNS_ANS_FAIL;
+    nbl_dns_ans_t r = w ? ask(w, peer, port, q, DR_TIMEOUT_US, DR_RESEND_US, ips, DR_MAX_IPS, &n, NULL) : NBL_DNS_ANS_FAIL;
     free(w);
     if (r != NBL_DNS_ANS_A) {
         ESP_LOGW(TAG, "%s: %s from the routing peer's DNS forwarder", q,
