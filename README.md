@@ -576,7 +576,9 @@ With `CONFIG_NBL_OTA` (on in the example) a new firmware reaches the device in t
   tunnel encrypts it) with signed images. Publish a new version by replacing the file.
 - **From an [Eclipse hawkBit](https://eclipse.dev/hawkbit/) server:** see below.
 
-The version is ESP-IDF's application version (`PROJECT_VER`, or `git describe`). Both ways refuse
+The version is ESP-IDF's application version (`PROJECT_VER`). The example sets it to
+`<version>+g<commit>`, e.g. `0.3.0+gc8ab726`: the number from the component's `idf_component.yml`,
+the commit from git, `.dirty` added when tracked files differ from it. Every way refuses
 an image of another project.
 
 **Rollback.** `CONFIG_NBL_OTA` enables the bootloader's rollback support. A new firmware runs on

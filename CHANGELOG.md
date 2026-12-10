@@ -6,6 +6,11 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+### Changed
+
+- Example: the firmware version is `<component version>+g<commit>` (`.dirty` for uncommitted
+  changes), e.g. `0.3.0+gc8ab726`, instead of `git describe` (`v0.3.0-40-gc8ab726`).
+
 ### Added
 
 - Updates from an Eclipse hawkBit server (`CONFIG_NBL_HAWKBIT`, DDI API): the device polls as
