@@ -25,4 +25,11 @@ menu "NetBird example"
             Wi-Fi modem sleep delays every received packet by up to one beacon interval.
             Measured on an ESP32-C6 over a NetBird relay: ping 107 ms with power save,
             48 ms without. Turn this off for battery-powered devices.
+    config EXAMPLE_OTA_TOKEN
+        string "Token for firmware updates (POST /ota)"
+        default ""
+        help
+            Empty: no firmware updates over HTTP. Otherwise POST /ota and /ota/check need
+            "Authorization: Bearer <token>" and are only accepted on the NetBird address. Put it
+            in sdkconfig.defaults.local, not in a committed file. Needs CONFIG_NBL_OTA.
 endmenu

@@ -165,6 +165,27 @@ Tested: a 1-minute period and a 2-minute Wi-Fi outage.
 To test:
 - [ ] A long unattended run with the default period, and outages of the server alone (Wi-Fi up).
 
+## Firmware updates (`CONFIG_NBL_OTA`)
+
+ESP32-S3 against the self-hosted test server (2026-12-10). Signed app images (RSA-3072),
+`CONFIG_NBL_OTA_CONFIRM_MIN=2` for the test, images pushed from a NetBird peer (official client
+0.85.0 in a container) and pulled over plain HTTP from that peer:
+
+- The first USB flash moved the device from the single-app table to `partitions_ota.csv`; it
+  kept its key and peer.
+- `POST /ota` to the LAN address: 403; wrong token: 401; an unsigned image and one signed with
+  another key were received in full and refused at the signature check; the running firmware
+  stayed.
+- A signed image (964 KB) took 21 s over the relay, ran on trial and was confirmed 62 s after
+  it connected.
+- An image with an unreachable management URL was rolled back after 2 minutes; the older
+  firmware posted `NBL_EVT_OTA_ROLLED_BACK`. Pulled again, also after another update had reused
+  its slot: skipped.
+- Pull: the running version gave "up to date" without a download; a new version was installed
+  and confirmed. With `CONFIG_NBL_OTA_URL` set, a new file at the URL was installed by the
+  automatic check 5 minutes after start, and the new firmware's own check found itself up to
+  date.
+
 ## NetBird names (`CONFIG_NBL_DNS`)
 
 Tested: 47 names from 4 zones; short and full names, any case, a final dot; unknown and public

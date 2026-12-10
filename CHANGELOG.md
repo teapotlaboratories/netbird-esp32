@@ -8,6 +8,12 @@ All notable changes to this project are documented here. The format follows
 
 ### Added
 
+- Firmware updates (`CONFIG_NBL_OTA`): `nbl_ota_begin/write/finish()` install an image the
+  application received, `nbl_ota_check()` and `CONFIG_NBL_OTA_URL` pull one from a URL (only its
+  first bytes when the version did not change). A new firmware runs on trial and is rolled back
+  unless it connects to NetBird within `CONFIG_NBL_OTA_CONFIRM_MIN` minutes; a rolled-back version
+  is not pulled again. Works with signed app images. Events `NBL_EVT_OTA_*`. The example uses two
+  OTA partitions (`partitions_ota.csv`) and accepts `POST /ota` with a token over NetBird only.
 - Events: `nbl_set_event_cb()` and `nbl_get_events()` (the last 10). The official client's
   system events where netbird-lite has the feature (network map updated, routing peer changed, no
   routing peer available, nameserver group unreachable and recovered) with its messages and

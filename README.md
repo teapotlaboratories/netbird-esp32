@@ -44,6 +44,7 @@ the Apache-2.0 license in case it is useful to you too.
 | SSO login | OAuth 2.0 device authorization grant (RFC 8628) over HTTPS/1.1 (`CONFIG_NBL_SSO`) | a device without a setup key shows a URL and a code; a person confirms it with the identity provider |
 | Peer metadata | `PeerSystemMeta` with every login and sync, `SyncMeta` when the addresses change (`CONFIG_NBL_META_DETAILS`) | the dashboard shows the device's addresses, chip and settings; network range posture checks match its LAN |
 | Remote jobs | `Job` stream, a zip archive uploaded over HTTPS (`CONFIG_NBL_REMOTE_JOBS`) | "Create Debug Bundle" in the dashboard collects the device's status, network map, settings and last log lines, anonymized on request |
+| Firmware updates | an image uploaded to the device over NetBird or pulled from a URL, signed app images, rollback unless the new firmware connects (`CONFIG_NBL_OTA`) | an unattended device is updated remotely and cannot be lost to a bad image |
 | Events | the official client's system events (severity, category, message, metadata) plus connection changes; a callback and the last 10 | the application lights an LED when the device lost NetBird, a routing peer or a nameserver group |
 
 Once connected, the device has a normal lwIP interface with its NetBird address. Sockets,
@@ -190,6 +191,9 @@ Kconfig (`idf.py menuconfig` -> *netbird-lite*):
 | `NBL_REMOTE_JOBS` | n | run [remote jobs](#remote-jobs-debug-bundles) (debug bundles); off: refuse them. About 15 KB of flash |
 | `NBL_JOB_LOG_KB` | 16 | log kept for debug bundles (2-512 KB, PSRAM if there is some) |
 | `NBL_JOB_UPLOAD_URL` | "" | your own upload service for debug bundles, overrides the request's |
+| `NBL_OTA` | n | [firmware updates](#firmware-updates) with rollback; needs two OTA partitions. About 40 KB of flash (ESP-IDF's HTTP client and OTA) |
+| `NBL_OTA_CONFIRM_MIN` | 10 | minutes a new firmware has to connect before it is rolled back |
+| `NBL_OTA_URL`, `NBL_OTA_CHECK_MIN` | "", 360 | image the client checks by itself 5 minutes after start and then every so many minutes |
 | `NBL_DIRECT` | y | direct peer-to-peer connections (ICE over UDP); off: relay only |
 | `NBL_WG_PORT` | 51820 | UDP port for direct connections (WireGuard and STUN share it) |
 | `NBL_RELAY_CONNS` | 2 | relay server connections: home plus relays of peers (1-8); each extra one is opened only while needed, ~27 KB buffers + TLS + task (ESP32-S3 example: 4) |
@@ -469,6 +473,10 @@ screen needs to signal:
 | `NBL_EVT_DNS_UNREACHABLE` / `_RECOVERED` | warning / info | "Nameserver group unreachable" / "recovered": none of a group's servers replied to queries for 30 s (two at least) / one replies again | `upstreams` |
 | `NBL_EVT_REMOTE_JOB` / `_FAILED` | info / warning | a [remote job](#remote-jobs-debug-bundles) done / failed or refused | `job`, `upload_key` or `reason` |
 | `NBL_EVT_OFFLINE_REBOOT` | critical | [offline reboot](#unattended-devices), right before the restart | `offline_min`, `reboot` |
+| `NBL_EVT_OTA_STARTED` / `_INSTALLED` | info | a [firmware update](#firmware-updates) is received / installed, the restart follows | `source`, `version` |
+| `NBL_EVT_OTA_FAILED` | warning | an update failed or was refused (signature, wrong project, download) | `source`, `reason` |
+| `NBL_EVT_OTA_CONFIRMED` | info | the new firmware connected for a minute and is kept | `version` |
+| `NBL_EVT_OTA_ROLLED_BACK` | error | posted by the older firmware after the bootloader or the timeout undid an update | `version`, `running` |
 
 ```c
 static void on_event(const nbl_event_t *ev, void *arg)
@@ -530,9 +538,56 @@ queries from other peers. Space: `CONFIG_NBL_DNS_TABLE_SIZE`
 `/resolve?name=N` page shows what `getaddrinfo()` and `nbl_dns_lookup()` return, and `/status`
 shows `dns_names`.
 
+## Firmware updates
+
+With `CONFIG_NBL_OTA` (on in the example) a new firmware reaches the device in two ways:
+
+- **Upload over NetBird:** the application passes an image to `nbl_ota_begin()`,
+  `nbl_ota_write()` and `nbl_ota_finish()`. The example does that for `POST /ota` with a bearer
+  token (`CONFIG_EXAMPLE_OTA_TOKEN`, empty: off), and only for requests to the device's NetBird
+  address, so the access policies decide who can try:
+  ```console
+  $ curl -H "Authorization: Bearer $TOKEN" --data-binary @build/nbl_example.bin http://<device-netbird-ip>/ota
+  installed, restarting: the new firmware is on trial until it connects
+  ```
+- **Pull from a URL:** `nbl_ota_check(url)`, or `CONFIG_NBL_OTA_URL`, which the client checks by
+  itself 5 minutes after start and then every `CONFIG_NBL_OTA_CHECK_MIN` minutes. Only the start
+  of the image is read: when its version is the running one, or one that was rolled back on this
+  device, nothing more is fetched. The example's `POST /ota/check[?url=...]` (same token) checks
+  now. HTTPS with a CA from the certificate bundle; plain HTTP needs
+  `CONFIG_ESP_HTTPS_OTA_ALLOW_HTTP` and is reasonable to a server on a NetBird address (the
+  tunnel encrypts it) with signed images. Publish a new version by replacing the file.
+
+The version is ESP-IDF's application version (`PROJECT_VER`, or `git describe`). Both ways refuse
+an image of another project.
+
+**Rollback.** `CONFIG_NBL_OTA` enables the bootloader's rollback support. A new firmware runs on
+trial: it is kept once it had a network map and its home relay for one minute. A crash or reset
+before that, or `CONFIG_NBL_OTA_CONFIRM_MIN` (10) minutes without a connection, boots the
+previous firmware again, which then posts `NBL_EVT_OTA_ROLLED_BACK`. A rolled-back version is
+never pulled again; an upload by a person still installs it. While a firmware is on trial no
+other update is taken. If the management server itself is down during the trial, the update is
+rolled back too; it can be repeated later.
+
+**Signed images.** Enable *Require signed app images* (`CONFIG_SECURE_SIGNED_APPS_NO_SECURE_BOOT`,
+RSA scheme, *Verify app signature on update*) and give the build your key
+(`CONFIG_SECURE_BOOT_SIGNING_KEY`, outside the repository; create it with
+`espsecure.py generate_signing_key --version 2 --scheme rsa3072 key.pem`). The build then signs
+`nbl_example.bin`, and the device installs only images signed with the same key as the running
+one: a leaked upload token or a changed file on the update server cannot install foreign
+firmware. This burns no eFuses and is not secure boot: someone with the device in hand can still
+flash anything over USB. **Keep the key safe and backed up**: without it, updates need USB again.
+
+Moving an existing device to the OTA layout (`partitions_ota.csv`, two slots of 1.94 MB in 4 MB
+of flash) and to the rollback bootloader needs one flash over USB. NVS stays where it was, so the
+device keeps its NetBird identity.
+
 ## Unattended devices
 
 For a device nobody can reach to power-cycle (a routing peer at a remote site):
+
+- [Firmware updates](#firmware-updates) over NetBird, with rollback if a new firmware cannot
+  connect.
 
 - `CONFIG_NBL_OFFLINE_REBOOT=y` (off by default), `CONFIG_NBL_OFFLINE_REBOOT_MIN` (default 15):
   the chip restarts when it has gone that long without a network map and its home relay. The
@@ -603,6 +658,9 @@ The settings, all in the example's `sdkconfig.defaults`:
   group, or pass the key at run time. After a successful registration the key is no longer used.
   With [SSO login](#sso-login) the firmware holds no key at all; whoever confirms the code first
   owns the peer, so confirm only codes your own device shows.
+- **Firmware updates** (`CONFIG_NBL_OTA`): use [signed images](#firmware-updates), keep the
+  example's `CONFIG_EXAMPLE_OTA_TOKEN` in `sdkconfig.defaults.local`, and allow port 80 of the
+  device only to the peers that should update it.
 - TLS certificates are verified against the ESP-IDF certificate bundle (the example uses the
   *common CAs* subset; switch to the full bundle if your server's CA is missing). This needs a
   correct clock; SNTP is built in.

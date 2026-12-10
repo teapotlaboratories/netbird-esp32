@@ -36,6 +36,11 @@ static const struct {
     [NBL_EVT_REMOTE_JOB] = {NBL_EV_INFO, NBL_EV_SYSTEM, "Remote job done"},
     [NBL_EVT_REMOTE_JOB_FAILED] = {NBL_EV_WARNING, NBL_EV_SYSTEM, "Remote job failed"},
     [NBL_EVT_OFFLINE_REBOOT] = {NBL_EV_CRITICAL, NBL_EV_SYSTEM, "Offline reboot"},
+    [NBL_EVT_OTA_STARTED] = {NBL_EV_INFO, NBL_EV_SYSTEM, "Firmware update started"},
+    [NBL_EVT_OTA_INSTALLED] = {NBL_EV_INFO, NBL_EV_SYSTEM, "Firmware update installed"},
+    [NBL_EVT_OTA_FAILED] = {NBL_EV_WARNING, NBL_EV_SYSTEM, "Firmware update failed"},
+    [NBL_EVT_OTA_CONFIRMED] = {NBL_EV_INFO, NBL_EV_SYSTEM, "Firmware update confirmed"},
+    [NBL_EVT_OTA_ROLLED_BACK] = {NBL_EV_ERROR, NBL_EV_SYSTEM, "Firmware update rolled back"},
 };
 
 void nbl_event_post(nbl_event_id_t id, const char *user_message, const char *meta_fmt, ...)

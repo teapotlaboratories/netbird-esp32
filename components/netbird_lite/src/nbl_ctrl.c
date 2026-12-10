@@ -35,6 +35,7 @@
 #endif
 #include "nbl_meta.h"
 #include "nbl_netmap.h"
+#include "nbl_ota.h"
 #include "nbl_relay.h"
 #include "nbl_slots.h"
 #if CONFIG_NBL_SSO
@@ -3450,6 +3451,9 @@ static void tick(void)
         offline_mark_connected();
     }
 #endif
+#if CONFIG_NBL_OTA
+    nbl_ota_tick(C.synced && relay);
+#endif
     if (C.acl_pending && nbl_acl_set(C.acl_pending, (size_t)C.acl_pending_n) == ESP_OK) {
         C.st.acl_rules = C.acl_pending_n;
         free(C.acl_pending);
@@ -3848,6 +3852,9 @@ esp_err_t nbl_start(const nbl_config_t *cfg)
     st_publish();
 #if CONFIG_NBL_OFFLINE_REBOOT
     offline_start();
+#endif
+#if CONFIG_NBL_OTA
+    nbl_ota_boot();
 #endif
     if (xTaskCreate(ctrl_task, "nbl_ctrl", CONFIG_NBL_CTRL_STACK, NULL, 5, &C.task) != pdPASS) {
         return ESP_ERR_NO_MEM;

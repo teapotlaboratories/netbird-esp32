@@ -385,4 +385,42 @@ menu "netbird-lite"
         default 15
         range 1 1440
 
+    config NBL_OTA
+        bool "Firmware updates (OTA) with rollback"
+        default n
+        select BOOTLOADER_APP_ROLLBACK_ENABLE
+        help
+            nbl_ota_begin/write/finish install an image the application received (the example's
+            POST /ota), nbl_ota_check() one from a URL. Needs a partition table with two OTA slots
+            (ota_0, ota_1, otadata), and enables the bootloader's rollback: a new image runs on
+            trial and is kept once it had a network map and its home relay for a minute. A crash
+            or reset before that, or NBL_OTA_CONFIRM_MIN minutes without a connection, goes back
+            to the previous image, and a pull never installs that version again. For images that
+            only install when signed with your key, also enable "Require signed app images"
+            (CONFIG_SECURE_SIGNED_APPS_NO_SECURE_BOOT, see README). The new bootloader has to be
+            flashed once over USB.
+
+    config NBL_OTA_CONFIRM_MIN
+        int "Minutes a new firmware has to connect before it is rolled back"
+        depends on NBL_OTA
+        default 10
+        range 2 1440
+
+    config NBL_OTA_URL
+        string "Firmware URL to check (empty: no automatic check)"
+        depends on NBL_OTA
+        default ""
+        help
+            The client reads the start of this image 5 minutes after start and then every
+            NBL_OTA_CHECK_MIN minutes, and installs it when its version differs from the running
+            one (and was not rolled back). Only a few KB are fetched when nothing changed. HTTPS
+            with a CA from the certificate bundle, or HTTP with CONFIG_ESP_HTTPS_OTA_ALLOW_HTTP
+            (then use signed app images).
+
+    config NBL_OTA_CHECK_MIN
+        int "Minutes between checks of NBL_OTA_URL"
+        depends on NBL_OTA
+        default 360
+        range 10 10080
+
 endmenu

@@ -7,6 +7,10 @@
 //   GET  /fetch?ip=A.B.C.D&port=N
 //                     the device itself opens a TCP connection, sends "GET / HTTP/1.0" and reports
 //                     the status line (shows that replies to outgoing connections pass the firewall)
+//   POST /ota         firmware update: the image as the body (curl --data-binary @fw.bin), with
+//                     "Authorization: Bearer <CONFIG_EXAMPLE_OTA_TOKEN>", only to the NetBird address;
+//                     the device restarts into the new image on trial (CONFIG_NBL_OTA)
+//   POST /ota/check[?url=U]  the same token: checks CONFIG_NBL_OTA_URL (or U) for a new image now
 //   TCP  8081         echo server that the test policy deliberately does NOT allow
 #include <errno.h>
 #include <fcntl.h>
@@ -121,14 +125,16 @@ static esp_err_t status_get(httpd_req_t *req)
 {
     nbl_status_t st;
     nbl_get_status(&st);
-    char buf[1300];
+    nbl_ota_status_t ota;
+    nbl_ota_get_status(&ota);
+    char buf[1600];
     snprintf(buf, sizeof(buf),
-             "{\"state\":%d,\"sso_url\":\"%s\",\"sso_code\":\"%s\",\"ip\":\"%s\",\"pubkey\":\"%s\",\"signal\":%d,\"relay\":%d,\"relays\":%d,\"peers\":%d,\"peers_up\":%d,\"peers_direct\":%d,\"peers_idle\":%d,\"peers_waiting\":%d,"
+             "{\"fw\":\"%s\",\"fw_slot\":\"%s\",\"fw_trial\":%d,\"ota\":\"%s\",\"state\":%d,\"sso_url\":\"%s\",\"sso_code\":\"%s\",\"ip\":\"%s\",\"pubkey\":\"%s\",\"signal\":%d,\"relay\":%d,\"relays\":%d,\"peers\":%d,\"peers_up\":%d,\"peers_direct\":%d,\"peers_idle\":%d,\"peers_waiting\":%d,"
              "\"rules\":%d,\"relay_rx\":%u,\"relay_tx\":%u,\"relay_dropped\":%u,\"relay_reconnects\":%u,"
              "\"acl_pass\":%u,\"acl_drop\":%u,\"routes\":%d,\"route_rules\":%d,\"fwd_pass\":%u,\"client_routes\":%d,\"domain_routes\":%d,\"domain_route_ips\":%d,\"domain_routes_served\":%d,\"fwd_ips\":%d,\"dns_names\":%d,"
              "\"heap\":%u,\"heap_min\":%u,\"heap_largest\":%u,"
              "\"stack_ctrl\":%u,\"stack_relay\":%u,\"stack_tcpip\":%u,\"stack_main\":%u,\"stack_fwd\":%u,\"stack_httpd\":%u}\n",
-             st.state, st.sso_url, st.sso_code, st.ip, st.pubkey, st.signal_up, st.relay_up, st.relays, st.peers, st.peers_up, st.peers_direct, st.peers_idle, st.peers_waiting, st.acl_rules,
+             ota.version, ota.slot, ota.trial, ota.last, st.state, st.sso_url, st.sso_code, st.ip, st.pubkey, st.signal_up, st.relay_up, st.relays, st.peers, st.peers_up, st.peers_direct, st.peers_idle, st.peers_waiting, st.acl_rules,
              (unsigned)st.relay_rx, (unsigned)st.relay_tx, (unsigned)st.relay_dropped, (unsigned)st.relay_reconnects,
              (unsigned)st.acl_pass, (unsigned)st.acl_drop, st.routes, st.route_rules, (unsigned)st.fwd_pass, st.client_routes, st.domain_routes, st.domain_route_ips, st.domain_routes_served, st.domain_route_fwd_ips, st.dns_names,
              (unsigned)esp_get_free_heap_size(),
@@ -136,6 +142,122 @@ static esp_err_t status_get(httpd_req_t *req)
              stack_reserve("nbl_ctrl"), stack_reserve("nbl_relay"), stack_reserve("tiT"), stack_reserve("main"), stack_reserve("nbl_fwd"), stack_reserve("httpd"));
     httpd_resp_set_type(req, "application/json");
     return httpd_resp_send(req, buf, HTTPD_RESP_USE_STRLEN);
+}
+
+/* ---- firmware updates ---- */
+
+/* Requests that may change the firmware: the token, and only over NetBird (the request came to
+ * the device's NetBird address, so NetBird's access policies decide who can reach it). */
+static esp_err_t send_409(httpd_req_t *req, const char *msg)
+{
+    httpd_resp_set_status(req, "409 Conflict");
+    httpd_resp_set_type(req, "text/plain");
+    httpd_resp_sendstr_chunk(req, msg);
+    httpd_resp_sendstr_chunk(req, "\n");
+    return httpd_resp_sendstr_chunk(req, NULL);
+}
+
+static bool ota_allowed(httpd_req_t *req)
+{
+    const char *tok = CONFIG_EXAMPLE_OTA_TOKEN;
+    if (!tok[0]) {
+        httpd_resp_send_err(req, HTTPD_403_FORBIDDEN, "OTA disabled (CONFIG_EXAMPLE_OTA_TOKEN is empty)");
+        return false;
+    }
+    nbl_status_t st;
+    nbl_get_status(&st);
+    struct sockaddr_in local;
+    socklen_t sl = sizeof(local);
+    char ip[16];
+    strlcpy(ip, st.ip, sizeof(ip));
+    ip[strcspn(ip, "/")] = 0;
+    struct in_addr nb;
+    if (getsockname(httpd_req_to_sockfd(req), (struct sockaddr *)&local, &sl) != 0 || !inet_aton(ip, &nb) ||
+        local.sin_addr.s_addr != nb.s_addr) {
+        httpd_resp_send_err(req, HTTPD_403_FORBIDDEN, "OTA only over NetBird");
+        return false;
+    }
+    char auth[96];
+    if (httpd_req_get_hdr_value_str(req, "Authorization", auth, sizeof(auth)) != ESP_OK ||
+        strncmp(auth, "Bearer ", 7) != 0) {
+        httpd_resp_send_err(req, HTTPD_401_UNAUTHORIZED, "token required");
+        return false;
+    }
+    const char *a = auth + 7;
+    size_t al = strlen(a), tl = strlen(tok);
+    unsigned d = (unsigned)(al ^ tl);
+    for (size_t i = 0; i < tl; i++) { /* constant time over the token */
+        d |= (unsigned)(tok[i] ^ (i < al ? a[i] : 0));
+    }
+    if (d) {
+        ESP_LOGW(TAG, "OTA request with a wrong token");
+        httpd_resp_send_err(req, HTTPD_401_UNAUTHORIZED, "wrong token");
+        return false;
+    }
+    return true;
+}
+
+static esp_err_t ota_post(httpd_req_t *req)
+{
+    if (!ota_allowed(req)) {
+        return ESP_OK;
+    }
+    if (req->content_len == 0) {
+        return httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "send the image as the body");
+    }
+    const char *why = NULL;
+    nbl_ota_t *o = nbl_ota_begin(req->content_len, &why);
+    if (!o) {
+        return send_409(req, why);
+    }
+    char *buf = malloc(4096);
+    size_t left = req->content_len;
+    while (buf && left) {
+        int n = httpd_req_recv(req, buf, left < 4096 ? left : 4096);
+        if (n == HTTPD_SOCK_ERR_TIMEOUT) {
+            continue;
+        }
+        if (n <= 0) {
+            why = "the upload stopped";
+            break;
+        }
+        if (nbl_ota_write(o, buf, (size_t)n, &why) != ESP_OK) {
+            break;
+        }
+        left -= (size_t)n;
+    }
+    free(buf);
+    if (left || !buf) {
+        why = why ? why : "out of memory";
+        nbl_ota_abort(o, why);
+        return httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, why);
+    }
+    if (nbl_ota_finish(o, &why) != ESP_OK) {
+        return httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, why);
+    }
+    httpd_resp_sendstr(req, "installed, restarting: the new firmware is on trial until it connects\n");
+    vTaskDelay(pdMS_TO_TICKS(500));
+    esp_restart();
+    return ESP_OK;
+}
+
+static esp_err_t ota_check_post(httpd_req_t *req)
+{
+    if (!ota_allowed(req)) {
+        return ESP_OK;
+    }
+    char q[300], url[256] = "";
+    if (httpd_req_get_url_query_str(req, q, sizeof(q)) == ESP_OK) {
+        httpd_query_key_value(q, "url", url, sizeof(url));
+    }
+    esp_err_t e = nbl_ota_check(url[0] ? url : NULL);
+    if (e == ESP_ERR_INVALID_ARG) {
+        return httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "no URL: ?url= or CONFIG_NBL_OTA_URL");
+    }
+    if (e != ESP_OK) {
+        return send_409(req, "busy, on trial or OTA disabled (see /status)");
+    }
+    return httpd_resp_sendstr(req, "checking: see \"ota\" in /status\n");
 }
 
 static esp_err_t echo_post(httpd_req_t *req)
@@ -319,6 +441,8 @@ void app_main(void)
 
     httpd_config_t hc = HTTPD_DEFAULT_CONFIG();
     hc.stack_size = 6144; /* the default 4096 overflowed in /status (buffer, nbl_status_t, printf) */
+    hc.max_uri_handlers = 12;
+    hc.lru_purge_enable = true; /* an upload that stalls does not keep the last socket */
     httpd_handle_t srv = NULL;
     if (httpd_start(&srv, &hc) == ESP_OK) {
         const httpd_uri_t uris[] = {
@@ -329,6 +453,8 @@ void app_main(void)
             {.uri = "/blob", .method = HTTP_GET, .handler = blob_get},
             {.uri = "/fetch", .method = HTTP_GET, .handler = fetch_get},
             {.uri = "/resolve", .method = HTTP_GET, .handler = resolve_get},
+            {.uri = "/ota", .method = HTTP_POST, .handler = ota_post},
+            {.uri = "/ota/check", .method = HTTP_POST, .handler = ota_check_post},
         };
         for (size_t i = 0; i < sizeof(uris) / sizeof(uris[0]); i++) {
             httpd_register_uri_handler(srv, &uris[i]);
