@@ -1,3 +1,4 @@
+# Changed by Teapot Laboratories since netbird-lite 0.3.0 (see CHANGELOG.md).
 idf_component_register(
     SRCS
         "src/nbl_acl.c"

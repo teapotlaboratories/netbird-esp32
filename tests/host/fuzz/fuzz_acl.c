@@ -1,3 +1,4 @@
+// Changed by Teapot Laboratories since netbird-lite 0.3.0 (see CHANGELOG.md).
 // libFuzzer target for the stateful inbound filter (nbl_acl.c): a rule set from the input, then a
 // sequence of packets in both directions through nbl_acl_track()/nbl_acl_check() with a moving
 // clock. Besides the sanitizers these invariants are checked: a packet for another address passes

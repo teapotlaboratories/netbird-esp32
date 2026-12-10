@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
+// Changed by Teapot Laboratories since netbird-lite 0.3.0 (see CHANGELOG.md).
 // Decoding of a decrypted management SyncResponse into what netbird-lite uses: signal and relay
 // configuration, our address, the remote peers, the inbound firewall rules and, for a routing
 // peer, the IPv4 routes it serves and their firewall rules. Pure C on top of

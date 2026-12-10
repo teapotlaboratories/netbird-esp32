@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
+// Changed by Teapot Laboratories since netbird-lite 0.3.0 (see CHANGELOG.md).
 // Transport: esp-tls <-> nbl_h2p, plus gRPC framing (nbl_grpc) and the public nbl_h2 API.
 // Built instead of nbl_h2.c when CONFIG_NBL_H2_LITE=y.
 #include "nbl_h2.h"

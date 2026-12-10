@@ -1,3 +1,4 @@
+// Changed by Teapot Laboratories since netbird-lite 0.3.0 (see CHANGELOG.md).
 // libFuzzer target for the pure parsers: nbl_ws_next, nbl_relay_parse, nbl_grpc_rx_feed, nbl_acl_match,
 // the routing peer's DNS forwarder (nbl_dns_parse_query, nbl_dns_reply) and the SSO device login's
 // HTTP/1.1 response, JSON and URL handling (nbl_sso.c), hawkBit DDI answers (nbl_hawkbit.c).

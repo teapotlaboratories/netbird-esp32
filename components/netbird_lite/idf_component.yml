@@ -1,3 +1,4 @@
+# Changed by Teapot Laboratories since netbird-lite 0.3.0 (see CHANGELOG.md).
 version: "0.3.0"
 description: "Lightweight NetBird client for ESP32: management, signal, relay, WireGuard, inbound firewall"
 url: "https://github.com/teapotlaboratories/netbird-esp32"

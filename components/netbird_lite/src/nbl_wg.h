@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
+// Changed by Teapot Laboratories since netbird-lite 0.3.0 (see CHANGELOG.md).
 // WireGuard as an lwIP network interface (wireguard-lwip), using the NetBird relay instead of UDP
 // as transport.
 #pragma once

@@ -1,3 +1,4 @@
+# Changed by Teapot Laboratories since netbird-lite 0.3.0 (see CHANGELOG.md).
 cmake_minimum_required(VERSION 3.16)
 set(EXTRA_COMPONENT_DIRS
     "${CMAKE_CURRENT_LIST_DIR}/../../components"

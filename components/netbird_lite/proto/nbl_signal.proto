@@ -1,3 +1,4 @@
+// Changed by Teapot Laboratories since netbird-lite 0.3.0 (see CHANGELOG.md).
 // Minimal subset of NetBird shared/signal/proto/signalexchange.proto (v0.80.0).
 syntax = "proto3";
 

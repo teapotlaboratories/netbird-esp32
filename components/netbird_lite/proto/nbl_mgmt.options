@@ -1,3 +1,4 @@
+# Changed by Teapot Laboratories since netbird-lite 0.3.0 (see CHANGELOG.md).
 # nanopb size limits.
 # Everything the server controls is decoded through callbacks (src/nbl_netmap.c): a static string or
 # array that exceeds its limit makes nanopb reject the WHOLE message, so one long relay URL, the

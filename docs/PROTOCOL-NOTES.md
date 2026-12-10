@@ -1,5 +1,7 @@
 # Protocol notes
 
+*Changed by Teapot Laboratories since netbird-lite 0.3.0 (see CHANGELOG.md).*
+
 How netbird-lite talks to NetBird, and the pitfalls we ran into while building it. Most of
 this is not documented upstream; it was derived from the NetBird v0.80.0 sources
 (`shared/management`, `shared/signal`, `shared/relay`, `client/internal/peer`) and from

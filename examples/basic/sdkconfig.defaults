@@ -1,3 +1,4 @@
+# Changed by Teapot Laboratories since netbird-lite 0.3.0 (see CHANGELOG.md).
 # netbird-lite example defaults. Your own values (management URL, setup key, Wi-Fi) go into
 # sdkconfig.defaults.local, which is git-ignored and applied on top by tools/build.sh.
 

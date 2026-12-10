@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
+// Changed by Teapot Laboratories since netbird-lite 0.3.0 (see CHANGELOG.md).
 // NetBird relay client (WebSocket transport, relay protocol version 1). Transport only:
 // auth, payload (raw WireGuard packets) and health check. No QUIC.
 //

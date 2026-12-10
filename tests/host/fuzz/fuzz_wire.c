@@ -1,3 +1,4 @@
+// Changed by Teapot Laboratories since netbird-lite 0.3.0 (see CHANGELOG.md).
 // libFuzzer target for the decoders of untrusted control-plane input: the envelope decoder of
 // nbl_wire.h (signal messages are relayed from any peer), the SyncResponse decoder nbl_netmap.c and
 // a signal Body with the bounded string callbacks. Every result is checked against its invariants.

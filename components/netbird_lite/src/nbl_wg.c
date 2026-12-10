@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
+// Changed by Teapot Laboratories since netbird-lite 0.3.0 (see CHANGELOG.md).
 #include "nbl_wg.h"
 
 #include <stdatomic.h>

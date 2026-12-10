@@ -1,3 +1,4 @@
+// Changed by Teapot Laboratories since netbird-lite 0.3.0 (see CHANGELOG.md).
 // Host unit tests for the pure modules: protobuf envelope helpers (nbl_wire.h), WebSocket
 // framing, relay messages, gRPC framing and the inbound ACL. Plain C11, no ESP-IDF needed.
 #include <assert.h>

@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# Changed by Teapot Laboratories since netbird-lite 0.3.0 (see CHANGELOG.md).
 # Host test suite for the platform-independent parts of netbird-lite (no ESP-IDF needed):
 # unit tests under AddressSanitizer + UndefinedBehaviorSanitizer, a replay of the saved
 # regression inputs and a time-boxed libFuzzer run per fuzz target.

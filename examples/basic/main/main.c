@@ -1,3 +1,4 @@
+// Changed by Teapot Laboratories since netbird-lite 0.3.0 (see CHANGELOG.md).
 // netbird-lite example: joins a NetBird network and serves HTTP over the overlay.
 //
 //   GET  /            short greeting with the NetBird address

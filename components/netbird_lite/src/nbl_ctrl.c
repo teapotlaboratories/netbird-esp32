@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
+// Changed by Teapot Laboratories since netbird-lite 0.3.0 (see CHANGELOG.md).
 // Control plane: management (login/sync), signal (offer/answer), peer table, wiring to relay and WireGuard.
 #include <arpa/inet.h>
 #include <stdarg.h>
