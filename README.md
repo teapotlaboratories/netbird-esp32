@@ -196,6 +196,10 @@ Kconfig (`idf.py menuconfig` -> *netbird-lite*):
 | `NBL_OTA` | n | [firmware updates](#firmware-updates) with rollback; needs two OTA partitions. About 40 KB of flash (ESP-IDF's HTTP client and OTA) |
 | `NBL_OTA_CONFIRM_MIN` | 10 | minutes a new firmware has to connect before it is rolled back |
 | `NBL_OTA_URL`, `NBL_OTA_CHECK_MIN` | "", 360 | image the client checks by itself 5 minutes after start and then every so many minutes |
+| `NBL_HAWKBIT` | n | [updates from a hawkBit server](#updates-from-hawkbit); needs `NBL_OTA` |
+| `NBL_HAWKBIT_URL`, `NBL_HAWKBIT_TENANT` | "", "DEFAULT" | the server; empty: the client stays off |
+| `NBL_HAWKBIT_TOKEN` | "" | target token copied to NVS at the first start (per device, not in shared images) |
+| `NBL_HAWKBIT_POLL_S` | 300 | seconds between polls when the server sends no interval |
 | `NBL_DIRECT` | y | direct peer-to-peer connections (ICE over UDP); off: relay only |
 | `NBL_WG_PORT` | 51820 | UDP port for direct connections (WireGuard and STUN share it) |
 | `NBL_RELAY_CONNS` | 2 | relay server connections: home plus relays of peers (1-8); each extra one is opened only while needed, ~27 KB buffers + TLS + task (ESP32-S3 example: 4) |
@@ -553,7 +557,7 @@ shows `dns_names`.
 
 ## Firmware updates
 
-With `CONFIG_NBL_OTA` (on in the example) a new firmware reaches the device in two ways:
+With `CONFIG_NBL_OTA` (on in the example) a new firmware reaches the device in three ways:
 
 - **Upload over NetBird:** the application passes an image to `nbl_ota_begin()`,
   `nbl_ota_write()` and `nbl_ota_finish()`. The example does that for `POST /ota` with a bearer
@@ -570,6 +574,7 @@ With `CONFIG_NBL_OTA` (on in the example) a new firmware reaches the device in t
   now. HTTPS with a CA from the certificate bundle; plain HTTP needs
   `CONFIG_ESP_HTTPS_OTA_ALLOW_HTTP` and is reasonable to a server on a NetBird address (the
   tunnel encrypts it) with signed images. Publish a new version by replacing the file.
+- **From an [Eclipse hawkBit](https://eclipse.dev/hawkbit/) server:** see below.
 
 The version is ESP-IDF's application version (`PROJECT_VER`, or `git describe`). Both ways refuse
 an image of another project.
@@ -590,6 +595,50 @@ RSA scheme, *Verify app signature on update*) and give the build your key
 one: a leaked upload token or a changed file on the update server cannot install foreign
 firmware. This burns no eFuses and is not secure boot: someone with the device in hand can still
 flash anything over USB. **Keep the key safe and backed up**: without it, updates need USB again.
+
+### Updates from hawkBit
+
+With `CONFIG_NBL_HAWKBIT` and `CONFIG_NBL_HAWKBIT_URL` set, the device polls a hawkBit server
+(DDI API, tested with hawkBit 1.2.1) as the target whose controller id is its NetBird host name.
+A firmware assigned to it in hawkBit goes through the same checks as an upload (same project,
+signature, trial, rollback), and the device reports each step back:
+
+1. The deployment must hold one artifact whose name ends in `.bin`; other files are ignored.
+   Feedback "downloading"; the image streams into the free OTA slot. An image of the running
+   version stops after its first bytes and is reported as success ("already running").
+2. Before the image is selected its size and SHA-256 must match what hawkBit says, then the
+   signature is checked. Any refusal closes the action as failed with the reason (for example
+   "the image is invalid or not signed with this device's key"); the device keeps running. A
+   download that breaks off is tried again at the next polls, 3 times in all.
+3. "installed …, restarting": the action id and version go to NVS, the device restarts into the
+   new firmware on trial.
+4. Once the new firmware is confirmed, its first poll closes the action as success. After a
+   rollback, the older firmware closes it as failure ("rolled back: running A, not B").
+
+A cancel in hawkBit is confirmed while nothing was written, and refused once the image is
+installed (its result follows). `skip` and a closed maintenance window make the device wait. The
+first poll is 30 seconds after start, then at the interval the server sends (its tenant setting,
+default 5 minutes), with ±10 % jitter; `CONFIG_NBL_HAWKBIT_POLL_S` (300) when it sends none.
+Each poll also sends the device attributes once per start: version, project, slot, chip,
+ESP-IDF and NetBird versions, NetBird address.
+
+**Setup.** In hawkBit, create a software module type and a distribution set type (for example
+`esp32-netbird`), and a target per device with its NetBird host name as controller id and a
+security token. hawkBit must have target token authentication enabled
+(`authentication.targettoken.enabled`). The device needs its token: `nbl_hawkbit_set_token()`
+stores it in NVS. `CONFIG_NBL_HAWKBIT_TOKEN` is copied to NVS at the first start; leave it empty
+in images you deploy to several devices, since every target has its own token. The example
+stores one sent to `POST /hawkbit/token` and polls at once on `POST /hawkbit/poll` (both with the
+OTA token, over NetBird only); `/status` shows `hawkbit` and `hawkbit_action`.
+
+```console
+$ curl -H "Authorization: Bearer $TOKEN" --data-binary "$TARGET_TOKEN" http://<device-netbird-ip>/hawkbit/token
+token stored
+```
+
+Reach hawkBit over HTTPS, or over NetBird (put the server on a NetBird peer): with plain HTTP on
+a shared network the token can be read. Use signed images in any case: whoever controls the
+server or its artifact store could otherwise install anything.
 
 Moving an existing device to the OTA layout (`partitions_ota.csv`, two slots of 1.94 MB in 4 MB
 of flash) and to the rollback bootloader needs one flash over USB. NVS stays where it was, so the

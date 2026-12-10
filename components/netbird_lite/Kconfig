@@ -450,4 +450,47 @@ menu "netbird-lite"
         default 360
         range 10 10080
 
+    config NBL_HAWKBIT
+        bool "Updates from an Eclipse hawkBit server"
+        depends on NBL_OTA
+        default n
+        help
+            The device polls a hawkBit server (DDI API) as target "controller id" = its NetBird
+            host name, installs the firmware assigned to it through the same path as every
+            other update (same project, signed images, trial and rollback) and reports the
+            result: success once the new image is confirmed, failure after a rollback. The
+            deployment needs one artifact ending in .bin; its SHA-256 is checked before the
+            image is selected. Authentication: the target's security token, kept in NVS (see
+            NBL_HAWKBIT_TOKEN and nbl_hawkbit_set_token()).
+
+    config NBL_HAWKBIT_URL
+        string "hawkBit server URL"
+        depends on NBL_HAWKBIT
+        default ""
+        help
+            For example https://hawkbit.example.com or http://100.64.0.10:8080 (over NetBird).
+            Empty: the client stays off. With plain HTTP the token travels in clear: use it
+            only over NetBird or a trusted network, and with signed app images.
+
+    config NBL_HAWKBIT_TENANT
+        string "hawkBit tenant"
+        depends on NBL_HAWKBIT
+        default "DEFAULT"
+
+    config NBL_HAWKBIT_TOKEN
+        string "Initial target security token"
+        depends on NBL_HAWKBIT
+        default ""
+        help
+            Copied to NVS at the first start when NVS holds none; later images do not change
+            it. Leave empty in images you deploy to several devices (each target has its own
+            token): set it per device with nbl_hawkbit_set_token() instead. Put it in
+            sdkconfig.defaults.local, not in a committed file.
+
+    config NBL_HAWKBIT_POLL_S
+        int "Seconds between polls when the server sends none"
+        depends on NBL_HAWKBIT
+        default 300
+        range 30 86400
+
 endmenu

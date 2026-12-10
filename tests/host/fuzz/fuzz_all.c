@@ -1,6 +1,6 @@
 // libFuzzer target for the pure parsers: nbl_ws_next, nbl_relay_parse, nbl_grpc_rx_feed, nbl_acl_match,
 // the routing peer's DNS forwarder (nbl_dns_parse_query, nbl_dns_reply) and the SSO device login's
-// HTTP/1.1 response, JSON and URL handling (nbl_sso.c).
+// HTTP/1.1 response, JSON and URL handling (nbl_sso.c), hawkBit DDI answers (nbl_hawkbit.c).
 #include <stdint.h>
 #include <stddef.h>
 #include <string.h>
@@ -10,6 +10,7 @@
 #include "nbl_grpc.h"
 #include "nbl_acl.h"
 #include "nbl_dns.h"
+#include "nbl_hawkbit.h"
 #include "nbl_sso.h"
 
 static uint8_t wbuf[16384];
@@ -97,6 +98,28 @@ int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size)
         int port;
         nbl_sso_url(hb, host, sizeof(host), &port, path, sizeof(path));
         nbl_sso_form_add(form, sizeof(form), data[0] % 70, "k", hb);
+        /* hawkBit: the input as each DDI answer; as feedback detail, attribute and href */
+        nbl_hb_base_t b;
+        nbl_hb_parse_base((const char *)data, size, &b);
+        nbl_hb_deploy_t d;
+        const char *why;
+        nbl_hb_parse_deploy((const char *)data, size, &d, &why);
+        char stop[24], fb[96], id[24], url[64];
+        nbl_hb_parse_cancel((const char *)data, size, stop, sizeof(stop));
+        nbl_hb_href_id(hb, id, sizeof(id));
+        nbl_hb_duration(hb);
+        if (nbl_hb_feedback(fb, sizeof(fb), "closed", "failure", hb) >= (int)sizeof(fb)) {
+            abort();
+        }
+        const char *kv[] = {"k", hb};
+        nbl_hb_attributes(fb, sizeof(fb), kv, 1);
+        nbl_hb_base_url(url, sizeof(url), "http://h", "DEFAULT", hb);
+        const char *v;
+        size_t vn;
+        if (nbl_json_at((const char *)data, size, data[0] % 4, &v, &vn) == 0 &&
+            (v < (const char *)data || v + vn > (const char *)data + size)) {
+            abort();
+        }
     }
     return 0;
 }

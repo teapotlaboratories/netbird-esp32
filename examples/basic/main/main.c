@@ -11,6 +11,8 @@
 //                     "Authorization: Bearer <CONFIG_EXAMPLE_OTA_TOKEN>", only to the NetBird address;
 //                     the device restarts into the new image on trial (CONFIG_NBL_OTA)
 //   POST /ota/check[?url=U]  the same token: checks CONFIG_NBL_OTA_URL (or U) for a new image now
+//   POST /hawkbit/poll        the same token: polls the hawkBit server now (CONFIG_NBL_HAWKBIT)
+//   POST /hawkbit/token       the same token: the body is this device's hawkBit target token
 //   POST /sso/renew   renews the SSO login now (only to the NetBird address): the code to confirm
 //                     appears in /status (sso_url, sso_code)
 //   TCP  8081         echo server that the test policy deliberately does NOT allow
@@ -126,20 +128,35 @@ static esp_err_t events_get(httpd_req_t *req)
     return r;
 }
 
+/* Text from a server (a file name, an error) inside a JSON string: no quote, backslash or control. */
+static void json_safe(char *s)
+{
+    for (; *s; s++) {
+        if (*s == '"' || *s == '\\' || (unsigned char)*s < 0x20) {
+            *s = '?';
+        }
+    }
+}
+
 static esp_err_t status_get(httpd_req_t *req)
 {
     nbl_status_t st;
     nbl_get_status(&st);
     nbl_ota_status_t ota;
     nbl_ota_get_status(&ota);
+    nbl_hawkbit_status_t hb;
+    nbl_hawkbit_get_status(&hb);
+    json_safe(ota.last);
+    json_safe(hb.last);
+    json_safe(hb.action);
     char buf[1600];
     snprintf(buf, sizeof(buf),
-             "{\"fw\":\"%s\",\"fw_slot\":\"%s\",\"fw_trial\":%d,\"ota\":\"%s\",\"state\":%d,\"sso_url\":\"%s\",\"sso_code\":\"%s\",\"sso_expires\":%lld,\"sso_renewing\":%d,\"ip\":\"%s\",\"pubkey\":\"%s\",\"signal\":%d,\"relay\":%d,\"relays\":%d,\"peers\":%d,\"peers_up\":%d,\"peers_direct\":%d,\"peers_idle\":%d,\"peers_waiting\":%d,"
+             "{\"fw\":\"%s\",\"fw_slot\":\"%s\",\"fw_trial\":%d,\"ota\":\"%s\",\"hawkbit\":\"%s\",\"hawkbit_action\":\"%s\",\"state\":%d,\"sso_url\":\"%s\",\"sso_code\":\"%s\",\"sso_expires\":%lld,\"sso_renewing\":%d,\"ip\":\"%s\",\"pubkey\":\"%s\",\"signal\":%d,\"relay\":%d,\"relays\":%d,\"peers\":%d,\"peers_up\":%d,\"peers_direct\":%d,\"peers_idle\":%d,\"peers_waiting\":%d,"
              "\"rules\":%d,\"relay_rx\":%u,\"relay_tx\":%u,\"relay_dropped\":%u,\"relay_reconnects\":%u,"
              "\"acl_pass\":%u,\"acl_drop\":%u,\"routes\":%d,\"route_rules\":%d,\"fwd_pass\":%u,\"client_routes\":%d,\"domain_routes\":%d,\"domain_route_ips\":%d,\"domain_routes_served\":%d,\"fwd_ips\":%d,\"dns_names\":%d,"
              "\"heap\":%u,\"heap_min\":%u,\"heap_largest\":%u,"
              "\"stack_ctrl\":%u,\"stack_relay\":%u,\"stack_tcpip\":%u,\"stack_main\":%u,\"stack_fwd\":%u,\"stack_httpd\":%u}\n",
-             ota.version, ota.slot, ota.trial, ota.last, st.state, st.sso_url, st.sso_code, (long long)st.sso_expires, st.sso_renewing, st.ip, st.pubkey, st.signal_up, st.relay_up, st.relays, st.peers, st.peers_up, st.peers_direct, st.peers_idle, st.peers_waiting, st.acl_rules,
+             ota.version, ota.slot, ota.trial, ota.last, hb.enabled ? hb.last : "off", hb.action, st.state, st.sso_url, st.sso_code, (long long)st.sso_expires, st.sso_renewing, st.ip, st.pubkey, st.signal_up, st.relay_up, st.relays, st.peers, st.peers_up, st.peers_direct, st.peers_idle, st.peers_waiting, st.acl_rules,
              (unsigned)st.relay_rx, (unsigned)st.relay_tx, (unsigned)st.relay_dropped, (unsigned)st.relay_reconnects,
              (unsigned)st.acl_pass, (unsigned)st.acl_drop, st.routes, st.route_rules, (unsigned)st.fwd_pass, st.client_routes, st.domain_routes, st.domain_route_ips, st.domain_routes_served, st.domain_route_fwd_ips, st.dns_names,
              (unsigned)esp_get_free_heap_size(),
@@ -272,6 +289,41 @@ static esp_err_t ota_check_post(httpd_req_t *req)
         return send_409(req, "busy, on trial or OTA disabled (see /status)");
     }
     return httpd_resp_sendstr(req, "checking: see \"ota\" in /status\n");
+}
+
+/* hawkBit: poll now instead of at the next interval */
+static esp_err_t hawkbit_poll_post(httpd_req_t *req)
+{
+    if (!ota_allowed(req)) {
+        return ESP_OK;
+    }
+    if (nbl_hawkbit_poll() != ESP_OK) {
+        return send_409(req, "hawkBit is off or has no target token (see \"hawkbit\" in /status)");
+    }
+    return httpd_resp_sendstr(req, "polling: see \"hawkbit\" in /status\n");
+}
+
+/* hawkBit: this device's target security token, as the request body (empty: remove it) */
+static esp_err_t hawkbit_token_post(httpd_req_t *req)
+{
+    if (!ota_allowed(req)) {
+        return ESP_OK;
+    }
+    char t[80];
+    if (req->content_len >= sizeof(t)) {
+        return httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "token too long");
+    }
+    int got = 0, n;
+    while (got < (int)req->content_len && (n = httpd_req_recv(req, t + got, req->content_len - got)) > 0) {
+        got += n;
+    }
+    t[got] = 0;
+    t[strcspn(t, "\r\n")] = 0;
+    esp_err_t e = nbl_hawkbit_set_token(t);
+    if (e != ESP_OK) {
+        return send_409(req, esp_err_to_name(e));
+    }
+    return httpd_resp_sendstr(req, t[0] ? "token stored\n" : "token removed\n");
 }
 
 /* ---- SSO login ---- */
@@ -475,7 +527,7 @@ void app_main(void)
 
     httpd_config_t hc = HTTPD_DEFAULT_CONFIG();
     hc.stack_size = 6144; /* the default 4096 overflowed in /status (buffer, nbl_status_t, printf) */
-    hc.max_uri_handlers = 13;
+    hc.max_uri_handlers = 15;
     hc.lru_purge_enable = true; /* an upload that stalls does not keep the last socket */
     httpd_handle_t srv = NULL;
     if (httpd_start(&srv, &hc) == ESP_OK) {
@@ -489,6 +541,8 @@ void app_main(void)
             {.uri = "/resolve", .method = HTTP_GET, .handler = resolve_get},
             {.uri = "/ota", .method = HTTP_POST, .handler = ota_post},
             {.uri = "/ota/check", .method = HTTP_POST, .handler = ota_check_post},
+            {.uri = "/hawkbit/poll", .method = HTTP_POST, .handler = hawkbit_poll_post},
+            {.uri = "/hawkbit/token", .method = HTTP_POST, .handler = hawkbit_token_post},
             {.uri = "/sso/renew", .method = HTTP_POST, .handler = sso_renew_post},
         };
         for (size_t i = 0; i < sizeof(uris) / sizeof(uris[0]); i++) {

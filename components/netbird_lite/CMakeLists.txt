@@ -10,6 +10,8 @@ idf_component_register(
         "src/nbl_events.c"
         "src/nbl_fwd.c"
         "src/nbl_grpc.c"
+        "src/nbl_hawkbit.c"
+        "src/nbl_hawkbit_esp.c"
         "src/nbl_ice.c"
         "src/nbl_meta.c"
         "src/nbl_h2p.c"

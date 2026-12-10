@@ -47,6 +47,7 @@ struct nbl_ota {
     uint8_t head[HEAD_LEN];
     size_t got;
     char version[32];
+    const char *source; /* for the log and the events: "upload", "hawkbit" */
 };
 
 static atomic_bool s_busy;
@@ -160,6 +161,11 @@ static void clear_try(void)
 
 nbl_ota_t *nbl_ota_begin(size_t size, const char **why)
 {
+    return nbl_ota_begin_src(size, "upload", why);
+}
+
+nbl_ota_t *nbl_ota_begin_src(size_t size, const char *source, const char **why)
+{
     const char *w = NULL;
     why = why ? why : &w;
     if (!take(why)) {
@@ -170,6 +176,7 @@ nbl_ota_t *nbl_ota_begin(size_t size, const char **why)
         *why = "out of memory";
         goto fail;
     }
+    o->source = source;
     o->part = esp_ota_get_next_update_partition(NULL);
     if (!o->part) {
         *why = "no OTA partition (partition table with ota_0 and ota_1)";
@@ -188,7 +195,7 @@ nbl_ota_t *nbl_ota_begin(size_t size, const char **why)
     return o;
 fail:
     ESP_LOGW(TAG, "Firmware update refused: %s", *why);
-    nbl_event_post(NBL_EVT_OTA_FAILED, NULL, "source=upload reason=%s", *why);
+    nbl_event_post(NBL_EVT_OTA_FAILED, NULL, "source=%s reason=%s", source, *why);
     free(o);
     atomic_store(&s_busy, false);
     return NULL;
@@ -220,7 +227,7 @@ esp_err_t nbl_ota_write(nbl_ota_t *o, const void *data, size_t len, const char *
         }
         strlcpy(o->version, d->version, sizeof(o->version));
         ESP_LOGI(TAG, "Image version %s (running %s)", o->version, esp_app_get_description()->version);
-        nbl_event_post(NBL_EVT_OTA_STARTED, NULL, "source=upload version=%s", o->version);
+        nbl_event_post(NBL_EVT_OTA_STARTED, NULL, "source=%s version=%s", o->source, o->version);
         if (esp_ota_write(o->h, o->head, HEAD_LEN) != ESP_OK) {
             *why = "flash write failed";
             return ESP_FAIL;
@@ -260,12 +267,12 @@ esp_err_t nbl_ota_finish(nbl_ota_t *o, const char **why)
         *why = "cannot select the new image for the next boot";
     }
     if (e == ESP_OK) {
-        installed(o->part, o->version, "upload");
+        installed(o->part, o->version, o->source);
     } else {
         e = e == ESP_OK ? ESP_FAIL : e;
         ESP_LOGW(TAG, "Firmware update failed: %s", *why);
         set_last("failed: %.60s", *why);
-        nbl_event_post(NBL_EVT_OTA_FAILED, NULL, "source=upload reason=%s", *why);
+        nbl_event_post(NBL_EVT_OTA_FAILED, NULL, "source=%s reason=%s", o->source, *why);
     }
     free(o);
     atomic_store(&s_busy, false);
@@ -281,9 +288,23 @@ void nbl_ota_abort(nbl_ota_t *o, const char *why)
     why = why ? why : "aborted";
     ESP_LOGW(TAG, "Firmware update failed: %s", why);
     set_last("failed: %.60s", why);
-    nbl_event_post(NBL_EVT_OTA_FAILED, NULL, "source=upload reason=%s", why);
+    nbl_event_post(NBL_EVT_OTA_FAILED, NULL, "source=%s reason=%s", o->source, why);
     free(o);
     atomic_store(&s_busy, false);
+}
+
+const char *nbl_ota_version(const nbl_ota_t *o)
+{
+    return o->version;
+}
+
+void nbl_ota_drop(nbl_ota_t *o)
+{
+    if (o) {
+        esp_ota_abort(o->h);
+        free(o);
+        atomic_store(&s_busy, false);
+    }
 }
 
 /* ---- pulling an image from a URL ---- */

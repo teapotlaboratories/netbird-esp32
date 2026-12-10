@@ -8,6 +8,13 @@ All notable changes to this project are documented here. The format follows
 
 ### Added
 
+- Updates from an Eclipse hawkBit server (`CONFIG_NBL_HAWKBIT`, DDI API): the device polls as
+  target "NetBird host name", installs an assigned firmware through the OTA path (same project,
+  SHA-256 from hawkBit, signature, trial, rollback) and reports progress and the result: success
+  once the new firmware is confirmed, failure with the reason, or after a rollback. Cancels,
+  `skip` and maintenance windows are honoured; device attributes are sent once per start. The
+  target token is kept in NVS (`nbl_hawkbit_set_token()`). The example: `POST /hawkbit/token`,
+  `POST /hawkbit/poll`, `hawkbit` in `/status`. Tested on an ESP32-S3 with hawkBit 1.2.1.
 - Example: status LED (`CONFIG_EXAMPLE_STATUS_LED`) for whoever is on site: connected, no
   relay, connecting, SSO code to confirm, login expiring, firmware update or trial, login
   rejected. WS2812 RGB LED (GPIO48 on the ESP32-S3-DevKitC-1 v1.0) or a plain LED.

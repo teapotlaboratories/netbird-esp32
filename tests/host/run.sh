@@ -155,6 +155,8 @@ echo "== unit tests =="
 "$OUT/test_ice"
 "$CC" "${CFLAGS[@]}" -Werror "${SAN[@]}" test_sso.c "$SRC/nbl_sso.c" -o "$OUT/test_sso"
 "$OUT/test_sso"
+"$CC" "${CFLAGS[@]}" -Werror "${SAN[@]}" test_hawkbit.c "$SRC/nbl_hawkbit.c" "$SRC/nbl_sso.c" -o "$OUT/test_hawkbit"
+"$OUT/test_hawkbit"
 "$CC" "${CFLAGS[@]}" -Werror "${SAN[@]}" "${PB[@]}" test_meta.c "$SRC/nbl_meta.c" "$NL/proto_gen/nbl_mgmt.pb.c" \
   "${NANOPB[@]}" "$NL/vendor/nanopb/pb_encode.c" -o "$OUT/test_meta"
 "$OUT/test_meta"
@@ -173,7 +175,7 @@ if ! command -v "$CLANG" >/dev/null 2>&1; then
 fi
 
 echo "== building fuzz targets =="
-"$CLANG" "${CFLAGS[@]}" "${FUZZ_SAN[@]}" fuzz/fuzz_all.c "${PARSER_SRCS[@]}" "$SRC/nbl_dns.c" "$SRC/nbl_sso.c" -o "$OUT/fuzz_all"
+"$CLANG" "${CFLAGS[@]}" "${FUZZ_SAN[@]}" fuzz/fuzz_all.c "${PARSER_SRCS[@]}" "$SRC/nbl_dns.c" "$SRC/nbl_sso.c" "$SRC/nbl_hawkbit.c" -o "$OUT/fuzz_all"
 "$CLANG" "${CFLAGS[@]}" "${FUZZ_SAN[@]}" fuzz/fuzz_h2p.c "${H2P_SRCS[@]}" -o "$OUT/fuzz_h2p"
 "$CLANG" "${CFLAGS[@]}" "${FUZZ_SAN[@]}" fuzz/fuzz_relay.c "${RELAY_SRCS[@]}" -o "$OUT/fuzz_relay"
 "$CLANG" "${CFLAGS[@]}" "${FUZZ_SAN[@]}" fuzz/fuzz_acl.c "$SRC/nbl_acl.c" -o "$OUT/fuzz_acl"
@@ -219,6 +221,7 @@ put(parsers, "seed_transport", bytes([1, 3]) + b"sha-" + bytes(32) + b"\x04\x00\
 put(parsers, "seed_ws", bytes([0x82, 5]) + b"hello")
 put(parsers, "seed_ws_frag", bytes([0x02, 3]) + b"abc" + bytes([0x80, 3]) + b"def")
 put(parsers, "seed_grpc", bytes([0, 0, 0, 0, 5]) + b"hello")
+put(parsers, "seed_hawkbit", b'{"id":"1","deployment":{"download":"forced","update":"forced","chunks":[{"part":"p","version":"1","name":"n","artifacts":[{"filename":"a.bin","hashes":{"sha256":"' + b"ab" * 32 + b'"},"size":10,"_links":{"download-http":{"href":"http://h/x"}}}]}]}}')
 
 
 def frame(t, f, i, p):

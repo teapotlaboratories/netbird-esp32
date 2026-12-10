@@ -265,6 +265,24 @@ typedef struct {
 } nbl_ota_status_t;
 void nbl_ota_get_status(nbl_ota_status_t *s);
 
+/* ---- Updates from an Eclipse hawkBit server (CONFIG_NBL_HAWKBIT) ----
+ * The client polls CONFIG_NBL_HAWKBIT_URL as target "NetBird host name", installs what is assigned
+ * through the update path above and reports the result. Without CONFIG_NBL_HAWKBIT these refuse. */
+
+/** Stores this device's target security token in NVS (NULL or "": removes it) and polls soon. */
+esp_err_t nbl_hawkbit_set_token(const char *token);
+/** Polls now instead of at the next interval. ESP_ERR_INVALID_STATE without a URL or token. */
+esp_err_t nbl_hawkbit_poll(void);
+
+typedef struct {
+    bool enabled;           /* CONFIG_NBL_HAWKBIT and a URL */
+    bool token;             /* a target token is set */
+    char controller_id[40]; /* the target's name on the server */
+    char action[24];        /* the action being handled or awaiting its result, "" if none */
+    char last[96];          /* the last result: "no update", "installed 1.2.0, restarting", ... */
+} nbl_hawkbit_status_t;
+void nbl_hawkbit_get_status(nbl_hawkbit_status_t *s);
+
 #ifdef __cplusplus
 }
 #endif

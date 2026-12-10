@@ -278,6 +278,46 @@ int nbl_json_int(const char *js, size_t n, const char *key, long *v)
     return 0;
 }
 
+int nbl_json_get(const char *js, size_t n, const char *key, const char **v, size_t *vn)
+{
+    const char *p = json_find(js, n, key), *q;
+    if (!p || !(q = json_skip(p, js + n))) {
+        return -1;
+    }
+    *v = p;
+    *vn = (size_t)(q - p);
+    return 0;
+}
+
+int nbl_json_at(const char *js, size_t n, size_t i, const char **v, size_t *vn)
+{
+    const char *p = js, *e = js + n;
+    p = skip_ws(p, e);
+    if (p >= e || *p != '[') {
+        return -1;
+    }
+    p = skip_ws(p + 1, e);
+    for (size_t k = 0;; k++) {
+        if (p >= e || *p == ']') {
+            return -1;
+        }
+        const char *q = json_skip(p, e);
+        if (!q) {
+            return -1;
+        }
+        if (k == i) {
+            *v = p;
+            *vn = (size_t)(q - p);
+            return 0;
+        }
+        p = skip_ws(q, e);
+        if (p >= e || *p != ',') {
+            return -1;
+        }
+        p = skip_ws(p + 1, e);
+    }
+}
+
 /* ---------------------------------- HTTP ---------------------------------- */
 
 static const char *find(const char *p, const char *e, const char *s)

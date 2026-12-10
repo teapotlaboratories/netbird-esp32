@@ -35,6 +35,7 @@
 #endif
 #include "nbl_meta.h"
 #include "nbl_netmap.h"
+#include "nbl_hawkbit_esp.h"
 #include "nbl_ota.h"
 #include "nbl_relay.h"
 #include "nbl_slots.h"
@@ -4104,6 +4105,7 @@ esp_err_t nbl_start(const nbl_config_t *cfg)
 #endif
 #if CONFIG_NBL_OTA
     nbl_ota_boot();
+    nbl_hawkbit_start(C.hostname, NBL_VERSION);
 #endif
     if (xTaskCreate(ctrl_task, "nbl_ctrl", CONFIG_NBL_CTRL_STACK, NULL, 5, &C.task) != pdPASS) {
         return ESP_ERR_NO_MEM;
