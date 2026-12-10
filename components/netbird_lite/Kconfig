@@ -277,7 +277,8 @@ menu "netbird-lite"
             (upload.debug.netbird.io, meant for NetBird's support) if it names none: set
             NBL_JOB_UPLOAD_URL to keep bundles on your own upload server. Costs a ring buffer of
             NBL_JOB_LOG_KB (PSRAM if there is some), about 30 KB of internal RAM while a bundle is
-            uploaded (TLS) and twice the bundle's size while it is built.
+            uploaded (TLS) and, while it is built, twice the bundle's size plus about 30 KB for
+            the anonymizer's tables (PSRAM if there is some).
 
     config NBL_JOB_LOG_KB
         int "Log kept for debug bundles (KB)"

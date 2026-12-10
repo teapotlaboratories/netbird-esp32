@@ -106,6 +106,11 @@ All notable changes to this project are documented here. The format follows
 
 ### Fixed
 
+- Debug bundles: anonymization left the domains of served domain routes, all but one domain of
+  a route with several, the DNS search and match domains, other peers' names, IPv6 addresses and
+  the Wi-Fi network name readable; they are replaced now as the official client does (IPv6 with
+  its pools). The anonymized log was cut off at the end when placeholders were longer than the
+  text they replaced; the buffer now grows until it fits.
 - Example: `/events` could send bytes past its 4 KB buffer when the events held many characters
   that need escaping; events that do not fit are left out now and the JSON stays whole.
 - SSO: a token answer over 8 KB (tokens with many group claims) never completed the login; the

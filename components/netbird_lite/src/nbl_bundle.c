@@ -241,6 +241,7 @@ uint32_t nbl_anon_ip(nbl_anon_t *a, uint32_t ip)
         }
     }
     if (a->n_ip >= NBL_ANON_IPS) {
+        a->full = true;
         return ANON_OVERFLOW;
     }
     uint32_t to = internal ? a->next_int++ : a->next_pub++;
@@ -262,8 +263,11 @@ static void rand_str(nbl_anon_t *a, char *out, int n)
 static void dom_put(nbl_anon_t *a, const char *from, const char *to)
 {
     size_t fl = strlen(from);
-    if (fl >= NBL_ANON_NAME_CAP || strlen(to) >= NBL_ANON_NAME_CAP || a->n_dom >= NBL_ANON_DOMAINS ||
-        !strcmp(from, to)) {
+    if (!strcmp(from, to)) {
+        return;
+    }
+    if (fl >= NBL_ANON_NAME_CAP || strlen(to) >= NBL_ANON_NAME_CAP || a->n_dom >= NBL_ANON_DOMAINS) {
+        a->full = true; /* left as it is in the text */
         return;
     }
     int at = a->n_dom;
@@ -322,6 +326,7 @@ static bool anon_labels(nbl_anon_t *a, const char *prefix, size_t pl, const char
             }
             if (!to) {
                 if (a->n_lab >= NBL_ANON_LABELS) {
+                    a->full = true;
                     return false;
                 }
                 strcpy(a->lab[a->n_lab].from, lab);
@@ -479,6 +484,7 @@ const char *nbl_anon_key(nbl_anon_t *a, const char *key)
         }
     }
     if (a->n_key >= NBL_ANON_KEYS) {
+        a->full = true; /* the overflow placeholder, and its short form stays */
         return "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=";
     }
     uint8_t r[32];
@@ -564,6 +570,169 @@ static int anon_mac(nbl_anon_t *a, const uint8_t mac[6])
     return ++a->n_mac;
 }
 
+/* ---- IPv6 (as the official client: link-local is internal, ULA and global are public at the
+ * default level; 2001:db8:ffff:: and, strict, 2001:db8:1:: are the placeholder pools) ---- */
+
+static bool hexc(char c)
+{
+    return hexv(c) >= 0;
+}
+
+/* An IPv6 address at s (no zone, prefix or port): its length, or 0. Needs two colons; an IPv4
+ * tail (::ffff:a.b.c.d) is left to the IPv4 pass. */
+static size_t match_ip6(const char *s, size_t n, uint8_t ip[16])
+{
+    size_t e = 0;
+    while (e < n && e < 40 && (hexc(s[e]) || s[e] == ':')) {
+        e++;
+    }
+    if (e < n && (s[e] == '.' && e + 1 < n && s[e + 1] >= '0' && s[e + 1] <= '9')) {
+        return 0;
+    }
+    if (e >= 2 && s[e - 1] == ':' && s[e - 2] != ':') {
+        e--; /* "fe80::1:" before a port or a colon in the text */
+    }
+    if (e < n && (is_word(s[e]) || s[e] == ':')) {
+        return 0;
+    }
+    uint16_t g[8];
+    int ng = 0, gap = -1, colons = 0;
+    size_t i = 0;
+    if (e >= 2 && s[0] == ':' && s[1] == ':') {
+        gap = 0;
+        i = 2;
+        colons = 2;
+    } else if (e && s[0] == ':') {
+        return 0;
+    }
+    while (i < e) {
+        size_t d = 0;
+        unsigned v = 0;
+        while (i < e && d < 5 && hexc(s[i])) {
+            v = v << 4 | (unsigned)hexv(s[i]);
+            i++;
+            d++;
+        }
+        if (d == 0 || d > 4 || ng == 8) {
+            return 0;
+        }
+        g[ng++] = (uint16_t)v;
+        if (i == e) {
+            break;
+        }
+        i++; /* ':' */
+        colons++;
+        if (i < e && s[i] == ':') {
+            if (gap >= 0) {
+                return 0;
+            }
+            gap = ng;
+            i++;
+            colons++;
+            if (i == e) {
+                break;
+            }
+        } else if (i == e) {
+            return 0; /* a single trailing colon */
+        }
+    }
+    if (colons < 2 || (gap < 0 && ng != 8) || (gap >= 0 && ng > 7)) {
+        return 0;
+    }
+    memset(ip, 0, 16);
+    int tail = gap < 0 ? 0 : ng - gap, head = gap < 0 ? ng : gap;
+    for (int k = 0; k < head; k++) {
+        ip[2 * k] = (uint8_t)(g[k] >> 8);
+        ip[2 * k + 1] = (uint8_t)g[k];
+    }
+    for (int k = 0; k < tail; k++) {
+        int at = 8 - tail + k;
+        ip[2 * at] = (uint8_t)(g[head + k] >> 8);
+        ip[2 * at + 1] = (uint8_t)g[head + k];
+    }
+    return e;
+}
+
+/* The placeholder text of an IPv6 address into out, or 0 if it stays as it is. */
+static int anon_ip6(nbl_anon_t *a, const uint8_t ip[16], char *out, size_t cap)
+{
+    static const uint8_t zero[16];
+    bool unspec_or_loop = !memcmp(ip, zero, 15) && ip[15] <= 1;
+    bool multicast = ip[0] == 0xff;
+    bool doc = ip[0] == 0x20 && ip[1] == 0x01 && ip[2] == 0x0d && ip[3] == 0xb8; /* incl. the pools */
+    bool mapped = !memcmp(ip, zero, 10) && ip[10] == 0xff && ip[11] == 0xff;
+    if (unspec_or_loop || multicast || doc || mapped) {
+        return 0;
+    }
+    bool link_local = ip[0] == 0xfe && (ip[1] & 0xc0) == 0x80;
+    bool ula = (ip[0] & 0xfe) == 0xfc;
+    if (link_local && a->level < NBL_ANON_STRICT) {
+        return 0;
+    }
+    bool internal = a->level >= NBL_ANON_STRICT && (link_local || ula);
+    uint16_t to = 0xffff;
+    for (int i = 0; i < a->n_ip6 && to == 0xffff; i++) {
+        if (!memcmp(a->ip6_from[i], ip, 16)) {
+            to = a->ip6_to[i];
+        }
+    }
+    if (to == 0xffff) {
+        if (a->n_ip6 >= NBL_ANON_IP6S) {
+            a->full = true;
+            return snprintf(out, cap, "2001:db8:ffff::ffff");
+        }
+        to = internal ? (uint16_t)(0x8000 | a->next6_int++) : a->next6_pub++;
+        memcpy(a->ip6_from[a->n_ip6], ip, 16);
+        a->ip6_to[a->n_ip6++] = to;
+    }
+    const char *pool = to & 0x8000 ? "2001:db8:1::" : "2001:db8:ffff::";
+    unsigned k = to & 0x7fff;
+    return k ? snprintf(out, cap, "%s%x", pool, k) : snprintf(out, cap, "%s", pool);
+}
+
+void nbl_anon_literal(nbl_anon_t *a, const char *s, size_t n, const char *what)
+{
+    if (n < 3) {
+        return;
+    }
+    if (n >= NBL_ANON_LIT_CAP || a->n_lit >= NBL_ANON_LITS) {
+        a->full = true;
+        return;
+    }
+    for (int i = 0; i < a->n_lit; i++) {
+        if (strlen(a->lit_from[i]) == n && !memcmp(a->lit_from[i], s, n)) {
+            return;
+        }
+    }
+    memcpy(a->lit_from[a->n_lit], s, n);
+    a->lit_from[a->n_lit][n] = 0;
+    snprintf(a->lit_to[a->n_lit], sizeof(a->lit_to[0]), "%.8s-%c", what, (char)('1' + a->n_lit));
+    a->n_lit++;
+}
+
+static void seed_between(nbl_anon_t *a, const char *t, size_t n, const char *pre, const char *post)
+{
+    size_t pl = strlen(pre), ql = strlen(post);
+    for (size_t i = 0; i + pl < n; i++) {
+        if (memcmp(t + i, pre, pl) != 0) {
+            continue;
+        }
+        size_t b = i + pl;
+        for (size_t e = b; e < n && e - b <= NBL_ANON_LIT_CAP && t[e] != '\n'; e++) {
+            if (e + ql <= n && !memcmp(t + e, post, ql)) {
+                nbl_anon_literal(a, t + b, e - b, "ssid");
+                break;
+            }
+        }
+    }
+}
+
+void nbl_anon_seed_wifi(nbl_anon_t *a, const char *text, size_t n)
+{
+    seed_between(a, text, n, "wifi:connected with ", ", aid");
+    seed_between(a, text, n, "Connecting to ", "...");
+}
+
 typedef struct {
     char *out;
     size_t cap, o;
@@ -593,6 +762,18 @@ size_t nbl_anon_text(nbl_anon_t *a, const char *in, size_t n, char *out, size_t 
         size_t left = n - i;
         char prev = i ? in[i - 1] : ' ';
         char tmp[64];
+        bool lit = false;
+        for (int k = 0; k < a->n_lit && !lit; k++) {
+            size_t fl = strlen(a->lit_from[k]);
+            if (fl <= left && !memcmp(s, a->lit_from[k], fl)) {
+                wr(&w, a->lit_to[k], strlen(a->lit_to[k]));
+                i += fl;
+                lit = true;
+            }
+        }
+        if (lit) {
+            continue;
+        }
         if (!is_label(prev)) {
             bool hit = false;
             for (int k = 0; k < a->n_dom && !hit; k++) {
@@ -654,6 +835,16 @@ size_t nbl_anon_text(nbl_anon_t *a, const char *in, size_t n, char *out, size_t 
                     wr(&w, tmp, (size_t)l);
                 }
                 i += ml;
+                continue;
+            }
+        }
+        if (!is_word(prev) && prev != ':' && prev != '.' && (hexc(s[0]) || s[0] == ':')) {
+            uint8_t ip6[16];
+            size_t l6 = match_ip6(s, left, ip6);
+            if (l6) {
+                int l = anon_ip6(a, ip6, tmp, sizeof(tmp));
+                wr(&w, l > 0 ? tmp : s, l > 0 ? (size_t)l : l6);
+                i += l6;
                 continue;
             }
         }

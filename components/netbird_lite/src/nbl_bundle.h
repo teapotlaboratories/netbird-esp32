@@ -52,8 +52,11 @@ typedef enum {
 } nbl_anon_level_t;
 
 #define NBL_ANON_IPS 96
-#define NBL_ANON_DOMAINS 32
-#define NBL_ANON_LABELS 32
+#define NBL_ANON_DOMAINS 96
+#define NBL_ANON_LABELS 64
+#define NBL_ANON_IP6S 32
+#define NBL_ANON_LITS 4
+#define NBL_ANON_LIT_CAP 33 /* an SSID: up to 32 bytes */
 #define NBL_ANON_MACS 16
 #define NBL_ANON_KEYS 80
 #define NBL_ANON_NAME_CAP 64
@@ -75,6 +78,13 @@ typedef struct {
     int n_mac;
     char key_from[NBL_ANON_KEYS][45], key_to[NBL_ANON_KEYS][45];
     int n_key;
+    uint8_t ip6_from[NBL_ANON_IP6S][16];
+    uint16_t ip6_to[NBL_ANON_IP6S]; /* index in its pool; bit 15: the internal pool */
+    int n_ip6;
+    uint16_t next6_pub, next6_int;
+    char lit_from[NBL_ANON_LITS][NBL_ANON_LIT_CAP], lit_to[NBL_ANON_LITS][16];
+    int n_lit;
+    bool full; /* a table was full: something may be left as it was */
     uint32_t (*rnd)(void); /* random numbers for domain and key placeholders */
 } nbl_anon_t;
 
@@ -95,10 +105,18 @@ const char *nbl_anon_key(nbl_anon_t *a, const char *key);
 #define NBL_ANON_KEY_PREFIX 8
 /** Placeholder of an IPv4 address (host byte order); the address itself if it stays. */
 uint32_t nbl_anon_ip(nbl_anon_t *a, uint32_t ip);
-/** Copies text to out with every address, MAC address, registered domain and (strict) full
- *  WireGuard key replaced. Returns the output length; stops at cap - 1 (always terminated). */
+/** Registers a string replaced wherever it appears, at both levels: "<what>-<n>" (an SSID). Up to
+ *  NBL_ANON_LIT_CAP - 1 bytes; shorter than 3 bytes is ignored. */
+void nbl_anon_literal(nbl_anon_t *a, const char *s, size_t n, const char *what);
+/** Finds the Wi-Fi network names ESP-IDF's own log lines print ("wifi:connected with <SSID>,
+ *  aid", the examples' "Connecting to <SSID>...") in text and registers them as literals. */
+void nbl_anon_seed_wifi(nbl_anon_t *a, const char *text, size_t n);
+/** Copies text to out with every address (IPv4 and IPv6), MAC address, registered domain,
+ *  literal and (strict) full WireGuard key replaced. Returns the output length; stops at cap - 1
+ *  (always terminated): a result of cap - 1 may be cut, retry with a larger out. */
 size_t nbl_anon_text(nbl_anon_t *a, const char *in, size_t n, char *out, size_t cap);
-/** How much longer text can get in nbl_anon_text(), at most: for sizing out. */
+/** A first size for out in nbl_anon_text(): placeholders can be several times longer than what
+ *  they replace (a 3-character IPv6 address, a short domain), so this is not a bound. */
 #define NBL_ANON_GROWTH(n) ((n) + (n) / 2 + 256)
 
 /* ------------------------------ log ring ------------------------------ */

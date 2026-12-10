@@ -245,6 +245,73 @@ static void test_ring(void)
     CHECK(nbl_ring_copy(&z, out, sizeof(out)) == 0);
 }
 
+static void test_anon_ip6(void)
+{
+    nbl_anon_t a;
+    nbl_anon_init(&a, NBL_ANON_DEFAULT, rnd);
+    /* public and ULA: the public pool; link-local, loopback, multicast, documentation stay */
+    CHECK(!strcmp(anon(&a, "peer 2a01:4f8:1:2::5 up"), "peer 2001:db8:ffff:: up"));
+    CHECK(!strcmp(anon(&a, "again [2a01:4f8:1:2::5]:51820"), "again [2001:db8:ffff::]:51820"));
+    CHECK(!strcmp(anon(&a, "ula fd00:1:2:3::9/64"), "ula 2001:db8:ffff::1/64"));
+    CHECK(!strcmp(anon(&a, "ll fe80::aa:56ff:fe78:9abc%st1"), "ll fe80::aa:56ff:fe78:9abc%st1"));
+    CHECK(!strcmp(anon(&a, "lo ::1 any :: mc ff02::1 doc 2001:db8::7"), "lo ::1 any :: mc ff02::1 doc 2001:db8::7"));
+    CHECK(!strcmp(anon(&a, "full 2a00:1450:4001:0828:0000:0000:0000:200e."),
+                  "full 2001:db8:ffff::2."));
+    /* not addresses: times, MACs (their own pass), hex words, IPv4-mapped (IPv4 pass) */
+    CHECK(!strcmp(anon(&a, "at 12:34:56 dead:beef cafe::babe::1"), "at 12:34:56 dead:beef cafe::babe::1"));
+    CHECK(!strcmp(anon(&a, "mapped ::ffff:203.0.113.9"), "mapped ::ffff:198.51.100.0"));
+    /* strict: link-local and ULA from the internal pool */
+    nbl_anon_init(&a, NBL_ANON_STRICT, rnd);
+    CHECK(!strcmp(anon(&a, "ll fe80::1 ula fd00::2 pub 2a01::3"), "ll 2001:db8:1:: ula 2001:db8:1::1 pub 2001:db8:ffff::"));
+    CHECK(!a.full);
+}
+
+static void test_anon_literal(void)
+{
+    nbl_anon_t a;
+    nbl_anon_init(&a, NBL_ANON_DEFAULT, rnd);
+    const char *log = "I (512) example_connect: Connecting to Home Net 5G...\n"
+                      "I (900) wifi:connected with Home Net 5G, aid = 1, channel 6, BW20, bssid = 12:34:56:78:9a:bc\n"
+                      "I (950) wifi:connected with Lab, aid = 2, channel 1\n";
+    nbl_anon_seed_wifi(&a, log, strlen(log));
+    CHECK(a.n_lit == 2);
+    const char *out = anon(&a, log);
+    CHECK(!strstr(out, "Home Net") && !strstr(out, "Lab,") && strstr(out, "Connecting to ssid-1...") &&
+          strstr(out, "connected with ssid-2, aid") && strstr(out, "bssid = 02:00:00:00:00:01"));
+    /* too long or too short: ignored (too long is flagged) */
+    nbl_anon_literal(&a, "ab", 2, "ssid");
+    CHECK(a.n_lit == 2 && !a.full);
+    nbl_anon_literal(&a, "0123456789012345678901234567890123", 34, "ssid");
+    CHECK(a.n_lit == 2 && a.full);
+}
+
+static void test_anon_full(void)
+{
+    /* a full domain table is flagged; growth: short names get long placeholders */
+    nbl_anon_t *a = malloc(sizeof(*a));
+    nbl_anon_init(a, NBL_ANON_DEFAULT, rnd);
+    char d[48];
+    for (int i = 0; i < NBL_ANON_DOMAINS + 5; i++) {
+        snprintf(d, sizeof(d), "h%d.site%d.com", i, i);
+        nbl_anon_domain(a, d, NULL, 0);
+    }
+    CHECK(a->full);
+    nbl_anon_init(a, NBL_ANON_DEFAULT, rnd);
+    nbl_anon_domain(a, "m.io", NULL, 0);
+    char in[400], out[sizeof(in) * 6];
+    size_t n = 0;
+    while (n + 5 < sizeof(in)) {
+        memcpy(in + n, "m.io ", 5);
+        n += 5;
+    }
+    size_t cap = NBL_ANON_GROWTH(n);
+    size_t got = nbl_anon_text(a, in, n, out, cap);
+    CHECK(got + 1 == cap); /* cut: the caller retries with a larger buffer */
+    got = nbl_anon_text(a, in, n, out, sizeof(out));
+    CHECK(got + 1 < sizeof(out) && !strstr(out, "m.io"));
+    free(a);
+}
+
 int main(int argc, char **argv)
 {
     test_crc();
@@ -253,6 +320,9 @@ int main(int argc, char **argv)
     test_anon_domain();
     test_anon_mac_key();
     test_anon_misc();
+    test_anon_ip6();
+    test_anon_literal();
+    test_anon_full();
     test_ring();
     printf("test_bundle: %d checks, %d failed\n", checks, fails);
     return fails ? 1 : 0;

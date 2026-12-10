@@ -273,6 +273,10 @@ static struct {
     int16_t cr_map[CR_CANDS];    /* the routing peer's entry in map[], -1 = none */
     int n_cr;
     int64_t cr_pull_us;          /* last try to get a slot for a waiting routing peer */
+#if CONFIG_NBL_REMOTE_JOBS
+    char anon_pool[NBL_NM_DROUTE_POOL]; /* domains of the map's domain routes (used and served), */
+    size_t anon_pool_len;               /* NUL-separated, for the debug bundle's anonymizer */
+#endif
     nbl_cr_sel_t cr_sel[CR_CANDS];
     int n_cr_sel;
     struct {             /* per chosen group: had a reachable peer, reported without one */
@@ -2239,6 +2243,10 @@ static void apply_map(const nbl_netmap_t *nm)
     acl_apply(nm->rules, nm->n_rules);
     routes_apply(nm);
     croutes_apply(nm);
+#if CONFIG_NBL_REMOTE_JOBS
+    C.anon_pool_len = nm->droute_pool_len < sizeof(C.anon_pool) ? nm->droute_pool_len : 0;
+    memcpy(C.anon_pool, nm->droute_pool, C.anon_pool_len);
+#endif
     ESP_LOGI(TAG, "Network map (serial %lu): %d peer(s), %d ACL entr%s from %d firewall rule(s): %d not "
                   "applicable, %d malformed",
              (unsigned long)nm->serial, n, nm->n_rules, nm->n_rules == 1 ? "y" : "ies", nm->fw_total, nm->fw_skipped,
@@ -3036,6 +3044,23 @@ static void seed_url_host(nbl_anon_t *a, const char *url)
 }
 
 /* Seeds the anonymizer with the domains that appear in the files: servers, relays, routes. */
+static void seed_domain(nbl_anon_t *a, const char *d)
+{
+    if (!strncmp(d, "*.", 2)) {
+        d += 2; /* the route's subdomains: their base domain is replaced in every name */
+    }
+    if (strchr(d, '.')) {
+        nbl_anon_domain(a, d, NULL, 0);
+    }
+}
+
+#if CONFIG_NBL_DNS
+static void seed_dns_name(const char *name, void *arg)
+{
+    seed_domain(arg, name);
+}
+#endif
+
 static void bundle_seed(nbl_anon_t *a)
 {
     nbl_anon_domain(a, C.mgmt_host, NULL, 0);
@@ -3049,9 +3074,21 @@ static void bundle_seed(nbl_anon_t *a)
             seed_url_host(a, C.peers[i].remote_relay);
         }
     }
-    for (int i = 0; i < C.n_dr; i++) {
-        nbl_anon_domain(a, C.dr_name[i], NULL, 0);
+    for (int i = 0; i < C.n_dr; i++) { /* routes still in effect, maybe gone from the map */
+        char d[sizeof(C.dr_name[0])];
+        strlcpy(d, C.dr_name[i], sizeof(d));
+        d[strcspn(d, " ")] = 0; /* "example.com and more" */
+        seed_domain(a, d);
     }
+    for (size_t o = 0; o < C.anon_pool_len;) { /* every domain of the used and served domain routes */
+        const char *d = C.anon_pool + o;
+        size_t l = strnlen(d, C.anon_pool_len - o);
+        seed_domain(a, d);
+        o += l + 1;
+    }
+#if CONFIG_NBL_DNS
+    nbl_dns_each_name(seed_dns_name, a); /* peers' names, DNS zones, search and match domains */
+#endif
     if (a->level < NBL_ANON_STRICT) {
         return;
     }
@@ -3126,6 +3163,9 @@ static uint8_t *bundle_build(const management_BundleParameters *p, size_t *zlen,
             break;
         default:
             s.n = nbl_logcap_copy(raw, raw_cap);
+            if (a) {
+                nbl_anon_seed_wifi(a, raw, s.n); /* the Wi-Fi driver prints the SSID */
+            }
             break;
         }
         size_t cap = a ? NBL_ANON_GROWTH(s.n) : s.n + 1;
@@ -3134,7 +3174,18 @@ static uint8_t *bundle_build(const management_BundleParameters *p, size_t *zlen,
             goto out;
         }
         if (a) {
+            /* placeholders can be longer than what they replace: a larger buffer until it all
+             * fits, so that the newest log lines are not cut off */
             fl[i] = nbl_anon_text(a, raw, s.n, f[i], cap);
+            for (int t = 0; t < 3 && fl[i] + 1 >= cap; t++) {
+                free(f[i]);
+                cap *= 2;
+                f[i] = heap_caps_malloc_prefer(cap, 2, MALLOC_CAP_SPIRAM, MALLOC_CAP_8BIT);
+                if (!f[i]) {
+                    goto out;
+                }
+                fl[i] = nbl_anon_text(a, raw, s.n, f[i], cap);
+            }
         } else {
             memcpy(f[i], raw, s.n);
             fl[i] = s.n;
@@ -3143,6 +3194,9 @@ static uint8_t *bundle_build(const management_BundleParameters *p, size_t *zlen,
     }
     free(raw);
     raw = NULL;
+    if (a && a->full) {
+        ESP_LOGW(TAG, "Debug bundle: an anonymizer table was full, some names or addresses may be left");
+    }
     zip = heap_caps_malloc_prefer(need, 2, MALLOC_CAP_SPIRAM, MALLOC_CAP_8BIT);
     if (!zip) {
         goto out;

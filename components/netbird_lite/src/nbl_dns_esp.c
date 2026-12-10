@@ -489,6 +489,35 @@ int lwip_hook_netconn_external_resolve(const char *name, ip_addr_t *addr, u8_t a
 }
 #endif
 
+void nbl_dns_each_name(void (*cb)(const char *name, void *arg), void *arg)
+{
+    if (!s_mu) {
+        return;
+    }
+    xSemaphoreTake(s_mu, portMAX_DELAY);
+    const table_t *t = s_tab;
+    if (t) {
+        for (size_t i = 0; i + 5 <= t->len;) { /* records: 4 address bytes, the name, NUL */
+            const char *n = (const char *)t->rec + i + 4;
+            size_t nl = strnlen(n, t->len - i - 4);
+            if (i + 4 + nl >= t->len) {
+                break;
+            }
+            cb(n, arg);
+            i += 4 + nl + 1;
+        }
+        for (int z = 0; z < t->n_search; z++) {
+            cb(t->search[z], arg);
+        }
+        for (int g = 0; g < t->n_ns; g++) {
+            for (int d = 0; d < t->ns[g].n_domain; d++) {
+                cb(t->ns[g].domain[d], arg);
+            }
+        }
+    }
+    xSemaphoreGive(s_mu);
+}
+
 #else /* !CONFIG_NBL_DNS */
 #include "netbird_lite.h"
 

@@ -428,11 +428,15 @@ failed.
   a private key), `system.txt` (chip, uptime, memory, network interfaces) and `client.log`, the
   last `CONFIG_NBL_JOB_LOG_KB` (16) KB of log lines from every task, kept from `nbl_start()` on.
 - "Collect logs for N minutes" waits that long (at most 60) before the bundle is built.
-- "Anonymize" follows the official client's rules: public addresses, MAC addresses and the domains
-  of the servers, relays and routes are replaced at both levels; the strict level replaces
-  internal addresses (RFC 1918, CGNAT, link-local), the device's name and every key (also the
-  8-character form the log prints) too. The same value gets the same placeholder throughout the
-  bundle.
+- "Anonymize" follows the official client's rules: public IPv4 and IPv6 addresses (IPv6 ULA
+  too), MAC addresses and the domains of the servers, relays, used and served domain routes, DNS
+  zones, search and match domains are replaced at both levels, and so is the Wi-Fi network name
+  the Wi-Fi driver logs; the strict level replaces internal addresses (RFC 1918, CGNAT,
+  link-local), peer names under NetBird's domains, the device's name and every key it knows
+  (also the 8-character form the log prints) too. The same value gets the same placeholder
+  throughout the bundle. NetBird's own domains (`netbird.selfhosted`, `netbird.cloud`) stay, as
+  in the official client. If a table runs full (96 domains, 96 IPv4 and 32 IPv6 addresses), the
+  rest may stay readable and the device logs it.
 - The bundle goes to the upload service the request names, or NetBird's own
   (`upload.debug.netbird.io`, meant for NetBird's support) if it names none, which is what the
   dashboard does. To keep bundles on your own server, run NetBird's `upload-server`
