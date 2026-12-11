@@ -6,6 +6,8 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.4.0] - 2026-12-11
+
 ### Changed
 
 - Maintained by Teapot Laboratories from here on (repository teapotlaboratories/netbird-esp32);
@@ -124,7 +126,7 @@ All notable changes to this project are documented here. The format follows
   PSRAM when there is some: the ESP32-S3 example with 64 peers keeps about 29 KB more internal
   RAM free.
 
-- Reported version `0.85.0+netbird-lite.0.3.0` (was 0.44.0): port-range rules are delivered,
+- Reported version `0.85.0+netbird-lite.0.4.0` (was 0.44.0): port-range rules are delivered,
   and the account's DNS forwarder port is no longer held back.
 - `CONFIG_NBL_MAX_PEERS` allows up to 64 peers (was 8).
 - Unanswered offers back off from 15 s to 120 s.
@@ -218,3 +220,5 @@ First public release. Developed by Insight-IT GmbH.
 [0.2.0]: https://github.com/teapotlaboratories/netbird-esp32/tree/v0.2.0
 
 [0.3.0]: https://github.com/teapotlaboratories/netbird-esp32/tree/v0.3.0
+
+[0.4.0]: https://github.com/teapotlaboratories/netbird-esp32/tree/v0.4.0

@@ -43,7 +43,7 @@
 // relay, as the official client does (CONFIG_NBL_RELAY_CONNS connections at most).
 //
 // Version: the device reports NetBird version 0.85.0 with the netbird-lite release as build
-// metadata ("0.85.0+netbird-lite.0.3.0"), so it receives port-range rules and no longer holds the
+// metadata ("0.85.0+netbird-lite.0.4.0"), so it receives port-range rules and no longer holds the
 // account's DNS forwarder port back, and peers use lazy connections with it (0.45.0 or newer).
 // See NBL_VERSION in src/nbl_ctrl.c for every version gate.
 //
@@ -53,7 +53,7 @@
 #pragma once
 
 /** Version of this component (also sent as user agent and in the reported NetBird version). */
-#define NETBIRD_LITE_VERSION "0.3.0"
+#define NETBIRD_LITE_VERSION "0.4.0"
 
 #include <stdbool.h>
 #include <stddef.h>

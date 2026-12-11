@@ -72,6 +72,10 @@ jobs:
           cmp LICENSE components/netbird_lite/LICENSE
           cmp NOTICE components/netbird_lite/NOTICE
           cmp THIRD_PARTY_NOTICES.md components/netbird_lite/THIRD_PARTY_NOTICES.md
+      - name: NETBIRD_LITE_VERSION matches idf_component.yml
+        run: |
+          v=$(sed -n 's/^version: "\(.*\)"$/\1/p' components/netbird_lite/idf_component.yml)
+          grep -q "^#define NETBIRD_LITE_VERSION \"$v\"$" components/netbird_lite/include/netbird_lite.h
       - name: Pack the component (as a git dependency or a copy gets it)
         shell: bash
         working-directory: components/netbird_lite
