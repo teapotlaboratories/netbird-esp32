@@ -12,12 +12,12 @@ following third-party work. Each component keeps its own licence.
 | nanopb runtime 0.4.9.1 | `components/netbird_lite/vendor/nanopb/` | zlib | https://github.com/nanopb/nanopb |
 | TweetNaCl 20140427 (unmodified) | `components/netbird_lite/vendor/tweetnacl/` | public domain | https://tweetnacl.cr.yp.to/ |
 | HPACK Huffman code table | `components/netbird_lite/src/nbl_huff.inc` | MIT (generated from nghttp2's copy of the RFC 7541 table) | RFC 7541 Appendix B, https://github.com/nghttp2/nghttp2 |
-| NetBird protocol definitions (subset) | `components/netbird_lite/proto/*.proto`, generated `proto_gen/` | BSD-3-Clause | https://github.com/netbirdio/netbird (`shared/management/proto`, `shared/signal/proto`, v0.80.0) |
+| NetBird protocol definitions (subset) | `components/netbird_lite/proto/*.proto`, generated `proto_gen/` | BSD-3-Clause | https://github.com/netbirdio/netbird (`shared/management/proto`, `shared/signal/proto`, v0.80.0; fields up to v0.85.0) |
 | nghttp2 (optional, `CONFIG_NBL_H2_NGHTTP2` only) | fetched by the ESP-IDF component manager, not vendored | MIT | https://components.espressif.com/components/espressif/nghttp |
 
 ## wireguard-lwip
 
-Vendored from the commit above. `wireguardif.c` and `wireguard-platform.h` are modified;
+Vendored from the commit above. `wireguardif.c`, `wireguardif.h` and `wireguard-platform.h` are modified;
 `NBL-PATCH.diff` in the same directory is the exact diff against upstream. All other files are
 unmodified. The licence text is in `vendor/wireguard-lwip/LICENSE`:
 

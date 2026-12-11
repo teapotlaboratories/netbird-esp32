@@ -62,7 +62,7 @@ jobs:
           idf.py -B build -DSDKCONFIG=build/sdkconfig size
 
   package:
-    name: Component package (ESP Component Registry)
+    name: Component package
     runs-on: ubuntu-24.04
     container: espressif/idf:v5.4.1
     steps:
@@ -72,7 +72,7 @@ jobs:
           cmp LICENSE components/netbird_lite/LICENSE
           cmp NOTICE components/netbird_lite/NOTICE
           cmp THIRD_PARTY_NOTICES.md components/netbird_lite/THIRD_PARTY_NOTICES.md
-      - name: Pack the component the way the registry upload does
+      - name: Pack the component (as a git dependency or a copy gets it)
         shell: bash
         working-directory: components/netbird_lite
         run: |
