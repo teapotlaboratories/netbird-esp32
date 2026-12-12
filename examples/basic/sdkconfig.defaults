@@ -5,13 +5,8 @@
 CONFIG_ESP_MAIN_TASK_STACK_SIZE=8192
 CONFIG_LWIP_SNTP_MAX_SERVERS=1
 CONFIG_MBEDTLS_CERTIFICATE_BUNDLE=y
-# Two OTA slots (partitions_ota.csv) and firmware updates with rollback. The token for POST /ota
-# (CONFIG_EXAMPLE_OTA_TOKEN) and, for signed images, the signing key go into
-# sdkconfig.defaults.local; see "Firmware updates" in the README.
-CONFIG_PARTITION_TABLE_CUSTOM=y
-CONFIG_PARTITION_TABLE_CUSTOM_FILENAME="partitions_ota.csv"
-CONFIG_NBL_OTA=y
-CONFIG_NBL_HAWKBIT=y
+# One app partition of 1.5 MB (the image is about 1 MB with every feature on).
+CONFIG_PARTITION_TABLE_SINGLE_APP_LARGE=y
 CONFIG_ESPTOOLPY_FLASHSIZE_4MB=y
 CONFIG_COMPILER_OPTIMIZATION_SIZE=y
 CONFIG_EXAMPLE_CONNECT_IPV6=n

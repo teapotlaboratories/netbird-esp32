@@ -26,45 +26,4 @@ menu "NetBird example"
             Wi-Fi modem sleep delays every received packet by up to one beacon interval.
             Measured on an ESP32-C6 over a NetBird relay: ping 107 ms with power save,
             48 ms without. Turn this off for battery-powered devices.
-    config EXAMPLE_OTA_TOKEN
-        string "Token for firmware updates (POST /ota)"
-        default ""
-        help
-            Empty: no firmware updates over HTTP. Otherwise POST /ota and /ota/check need
-            "Authorization: Bearer <token>" and are only accepted on the NetBird address. Put it
-            in sdkconfig.defaults.local, not in a committed file. Needs CONFIG_NBL_OTA.
-
-    config EXAMPLE_STATUS_LED
-        bool "Status LED"
-        default y if IDF_TARGET_ESP32S3 || IDF_TARGET_ESP32C6 || IDF_TARGET_ESP32C3
-        help
-            Shows the NetBird state on the board's LED: green connected, yellow no relay, blue
-            connecting, magenta fast blink an SSO code to confirm, cyan fast blink a firmware
-            update, red double flash login rejected (all colours: main/status_led.c).
-
-    choice EXAMPLE_STATUS_LED_TYPE
-        prompt "Status LED type"
-        depends on EXAMPLE_STATUS_LED
-        default EXAMPLE_STATUS_LED_WS2812
-        config EXAMPLE_STATUS_LED_WS2812
-            bool "Addressable RGB LED (WS2812), as on the DevKitC/DevKitM boards"
-        config EXAMPLE_STATUS_LED_PLAIN
-            bool "Plain LED, on when the GPIO is high (blink patterns only)"
-    endchoice
-
-    config EXAMPLE_STATUS_LED_GPIO
-        int "Status LED GPIO"
-        depends on EXAMPLE_STATUS_LED
-        range 0 48
-        default 48 if IDF_TARGET_ESP32S3
-        default 8
-        help
-            ESP32-S3-DevKitC-1 v1.0 and its clones (YD-ESP32-S3: close the "RGB" solder pad if the
-            LED stays dark): 48; DevKitC-1 v1.1: 38; ESP32-C6 and C3 DevKitM/C: 8.
-
-    config EXAMPLE_STATUS_LED_BRIGHTNESS
-        int "Status LED brightness (1-255)"
-        depends on EXAMPLE_STATUS_LED_WS2812
-        range 1 255
-        default 24
 endmenu

@@ -9,9 +9,13 @@
 netbird-lite puts an ESP32 into a [NetBird](https://netbird.io) network as a regular peer. Other
 peers reach it under its NetBird IP, NetBird access policies decide who may talk to it, and it
 needs no port forwarding, no public IP and no VPN gateway in front of it. It is an ESP-IDF
-component written in C: with the example's settings (direct connections, routing, DNS, SSO,
-firmware updates and hawkBit included) about 104 KB of flash on ESP32 and 123 KB on ESP32-C6,
+component written in C: with the example's settings (direct connections, routing, DNS, SSO and
+debug bundles included) about 103 KB of flash on ESP32 and 121 KB on ESP32-C6,
 plus 18 KB of static RAM (ESP-IDF 5.4.1, `-Os`). Most features can be left out in Kconfig.
+
+It is a library and covers NetBird only: firmware updates, a settings page, Wi-Fi provisioning
+or a status LED belong to the application that uses it (see [Firmware updates](#firmware-updates)
+for how an application confirms a new image with the client's status).
 
 > netbird-lite is an independent project. It is not affiliated with or endorsed by NetBird GmbH.
 
@@ -26,7 +30,7 @@ implements the part of the protocol a small device needs, and nothing else.
 netbird-lite was first developed and published by Insight-IT GmbH (up to release 0.3.0). This
 repository, maintained by Teapot Laboratories, continues it on its own: direct connections,
 routing peer and exit node, routes of other peers, NetBird names, SSO, lazy connections, debug
-bundles, firmware updates and hawkBit were added here. It is not merged back into the original.
+bundles and events were added here. It is not merged back into the original.
 
 ## What it does
 
@@ -45,7 +49,6 @@ bundles, firmware updates and hawkBit were added here. It is not merged back int
 | SSO login | OAuth 2.0 device authorization grant (RFC 8628) over HTTPS/1.1 (`CONFIG_NBL_SSO`) | a device without a setup key shows a URL and a code; a person confirms it with the identity provider |
 | Peer metadata | `PeerSystemMeta` with every login and sync, `SyncMeta` when the addresses change (`CONFIG_NBL_META_DETAILS`) | the dashboard shows the device's addresses, chip and settings; network range posture checks match its LAN |
 | Remote jobs | `Job` stream, a zip archive uploaded over HTTPS (`CONFIG_NBL_REMOTE_JOBS`) | "Create Debug Bundle" in the dashboard collects the device's status, network map, settings and last log lines, anonymized on request |
-| Firmware updates | an image uploaded to the device over NetBird or pulled from a URL, signed app images, rollback unless the new firmware connects (`CONFIG_NBL_OTA`) | an unattended device is updated remotely and cannot be lost to a bad image |
 | Events | the official client's system events (severity, category, message, metadata) plus connection changes; a callback and the last 10 | the application lights an LED when the device lost NetBird, a routing peer or a nameserver group |
 
 Once connected, the device has a normal lwIP interface with its NetBird address. Sockets,
@@ -190,13 +193,7 @@ Kconfig (`idf.py menuconfig` -> *netbird-lite*):
 | `NBL_REMOTE_JOBS` | n | run [remote jobs](#remote-jobs-debug-bundles) (debug bundles); off: refuse them. About 15 KB of flash |
 | `NBL_JOB_LOG_KB` | 16 | log kept for debug bundles (2-512 KB, PSRAM if there is some) |
 | `NBL_JOB_UPLOAD_URL` | "" | your own upload service for debug bundles, overrides the request's |
-| `NBL_OTA` | n | [firmware updates](#firmware-updates) with rollback; needs two OTA partitions. About 40 KB of flash (ESP-IDF's HTTP client and OTA) |
-| `NBL_OTA_CONFIRM_MIN` | 10 | minutes a new firmware has to connect before it is rolled back |
-| `NBL_OTA_URL`, `NBL_OTA_CHECK_MIN` | "", 360 | image the client checks by itself 5 minutes after start and then every so many minutes |
-| `NBL_HAWKBIT` | n | [updates from a hawkBit server](#updates-from-hawkbit); needs `NBL_OTA` |
-| `NBL_HAWKBIT_URL`, `NBL_HAWKBIT_TENANT` | "", "DEFAULT" | the server; empty: the client stays off |
-| `NBL_HAWKBIT_TOKEN` | "" | target token copied to NVS at the first start (per device, not in shared images) |
-| `NBL_HAWKBIT_POLL_S` | 300 | seconds between polls when the server sends no interval |
+
 | `NBL_DIRECT` | y | direct peer-to-peer connections (ICE over UDP); off: relay only |
 | `NBL_WG_PORT` | 51820 | UDP port for direct connections (WireGuard and STUN share it) |
 | `NBL_RELAY_CONNS` | 2 | relay server connections: home plus relays of peers (1-8); each extra one is opened only while needed, ~27 KB buffers + TLS + task (ESP32-S3 example: 4) |
@@ -488,9 +485,6 @@ screen needs to signal:
 | `NBL_EVT_REMOTE_JOB` / `_FAILED` | info / warning | a [remote job](#remote-jobs-debug-bundles) done / failed or refused | `job`, `upload_key` or `reason` |
 | `NBL_EVT_OFFLINE_REBOOT` | critical | [offline reboot](#unattended-devices), right before the restart | `offline_min`, `reboot` |
 | `NBL_EVT_OTA_STARTED` / `_INSTALLED` | info | a [firmware update](#firmware-updates) is received / installed, the restart follows | `source`, `version` |
-| `NBL_EVT_OTA_FAILED` | warning | an update failed or was refused (signature, wrong project, download) | `source`, `reason` |
-| `NBL_EVT_OTA_CONFIRMED` | info | the new firmware connected for a minute and is kept | `version` |
-| `NBL_EVT_OTA_ROLLED_BACK` | error | posted by the older firmware after the bootloader or the timeout undid an update | `version`, `running` |
 
 ```c
 static void on_event(const nbl_event_t *ev, void *arg)
@@ -554,107 +548,20 @@ shows `dns_names`.
 
 ## Firmware updates
 
-With `CONFIG_NBL_OTA` (on in the example) a new firmware reaches the device in three ways:
+netbird-lite does not install firmware: that is up to the application (ESP-IDF's `esp_ota_ops` /
+`esp_https_ota`). For an application that uses the bootloader's rollback, the client's status
+tells when a new image is good: keep it (`esp_ota_mark_app_valid_cancel_rollback()`) once
+`nbl_get_status()` reports `state == NBL_SYNCED` and `relay_up` for a while, and roll back
+(`esp_ota_mark_app_invalid_rollback_and_reboot()`) when that does not happen within some minutes.
+An update path over the overlay is then safe to use: an image that cannot reach NetBird again
+undoes itself.
 
-- **Upload over NetBird:** the application passes an image to `nbl_ota_begin()`,
-  `nbl_ota_write()` and `nbl_ota_finish()`. The example does that for `POST /ota` with a bearer
-  token (`CONFIG_EXAMPLE_OTA_TOKEN`, empty: off), and only for requests to the device's NetBird
-  address, so the access policies decide who can try:
-  ```console
-  $ curl -H "Authorization: Bearer $TOKEN" --data-binary @build/nbl_example.bin http://<device-netbird-ip>/ota
-  installed, restarting: the new firmware is on trial until it connects
-  ```
-- **Pull from a URL:** `nbl_ota_check(url)`, or `CONFIG_NBL_OTA_URL`, which the client checks by
-  itself 5 minutes after start and then every `CONFIG_NBL_OTA_CHECK_MIN` minutes. Only the start
-  of the image is read: when its version is the running one, or one that was rolled back on this
-  device, nothing more is fetched. The example's `POST /ota/check[?url=...]` (same token) checks
-  now. HTTPS with a CA from the certificate bundle; plain HTTP needs
-  `CONFIG_ESP_HTTPS_OTA_ALLOW_HTTP` and is reasonable to a server on a NetBird address (the
-  tunnel encrypts it) with signed images. Publish a new version by replacing the file.
-- **From an [Eclipse hawkBit](https://eclipse.dev/hawkbit/) server:** see below.
-
-The version is ESP-IDF's application version (`PROJECT_VER`). The example sets it to
-`<version>+g<commit>`, e.g. `0.3.0+gc8ab726`: the number from the component's `idf_component.yml`,
-the commit from git, `.dirty` added when tracked files differ from it. Every way refuses
-an image of another project.
-
-**Rollback.** `CONFIG_NBL_OTA` enables the bootloader's rollback support. A new firmware runs on
-trial: it is kept once it had a network map and its home relay for one minute. A crash or reset
-before that, or `CONFIG_NBL_OTA_CONFIRM_MIN` (10) minutes without a connection, boots the
-previous firmware again, which then posts `NBL_EVT_OTA_ROLLED_BACK`. A rolled-back version is
-never pulled again; an upload by a person still installs it. While a firmware is on trial no
-other update is taken. If the management server itself is down during the trial, the update is
-rolled back too; it can be repeated later.
-
-**Signed images.** Enable *Require signed app images* (`CONFIG_SECURE_SIGNED_APPS_NO_SECURE_BOOT`,
-RSA scheme, *Verify app signature on update*) and give the build your key
-(`CONFIG_SECURE_BOOT_SIGNING_KEY`, outside the repository; create it with
-`espsecure.py generate_signing_key --version 2 --scheme rsa3072 key.pem`). The build then signs
-`nbl_example.bin`, and the device installs only images signed with the same key as the running
-one: a leaked upload token or a changed file on the update server cannot install foreign
-firmware. This burns no eFuses and is not secure boot: someone with the device in hand can still
-flash anything over USB. **Keep the key safe and backed up**: without it, updates need USB again.
-
-### Updates from hawkBit
-
-With `CONFIG_NBL_HAWKBIT` and `CONFIG_NBL_HAWKBIT_URL` set, the device polls a hawkBit server
-(DDI API, tested with hawkBit 1.2.1) as the target whose controller id is its NetBird host name.
-A firmware assigned to it in hawkBit goes through the same checks as an upload (same project,
-signature, trial, rollback), and the device reports each step back:
-
-1. The deployment must hold one artifact whose name ends in `.bin`; other files are ignored.
-   Feedback "downloading"; the image streams into the free OTA slot. An image of the running
-   version stops after its first bytes and is reported as success ("already running").
-2. Before the image is selected its size and SHA-256 must match what hawkBit says, then the
-   signature is checked. Any refusal closes the action as failed with the reason (for example
-   "the image is invalid or not signed with this device's key"); the device keeps running. A
-   download that breaks off is tried again at the next polls, 3 times in all.
-3. "installed …, restarting": the action id and version go to NVS, the device restarts into the
-   new firmware on trial.
-4. Once the new firmware is confirmed, its first poll closes the action as success. After a
-   rollback, the older firmware closes it as failure ("rolled back: running A, not B").
-
-A cancel in hawkBit is confirmed while nothing was written, and refused once the image is
-installed (its result follows). `skip` and a closed maintenance window make the device wait. The
-first poll is 30 seconds after start, then at the interval the server sends (its tenant setting,
-default 5 minutes), with ±10 % jitter; `CONFIG_NBL_HAWKBIT_POLL_S` (300) when it sends none.
-Each poll also sends the device attributes once per start: version, project, slot, chip,
-ESP-IDF and NetBird versions, NetBird address.
-
-**Setup.** In hawkBit, create a software module type and a distribution set type (for example
-`esp32-netbird`), and a target per device with its NetBird host name as controller id and a
-security token. hawkBit must have target token authentication enabled
-(`authentication.targettoken.enabled`). The device needs its token: `nbl_hawkbit_set_token()`
-stores it in NVS. `CONFIG_NBL_HAWKBIT_TOKEN` is copied to NVS at the first start; leave it empty
-in images you deploy to several devices, since every target has its own token. The example
-stores one sent to `POST /hawkbit/token` and polls at once on `POST /hawkbit/poll` (both with the
-OTA token, over NetBird only); `/status` shows `hawkbit` and `hawkbit_action`.
-
-```console
-$ curl -H "Authorization: Bearer $TOKEN" --data-binary "$TARGET_TOKEN" http://<device-netbird-ip>/hawkbit/token
-token stored
-```
-
-hawkBit is an addition: a manual upload (`POST /ota`) and a pull from a URL keep working next to
-it, with the same checks, trial and rollback. One update runs at a time; the other way gets
-"another update is running" (the example: 409) and can be repeated. An assignment that is open
-in hawkBit is still installed at the next poll, also over a version uploaded by hand: to keep
-that one, cancel the assignment or assign nothing to the device.
-
-Reach hawkBit over HTTPS, or over NetBird (put the server on a NetBird peer): with plain HTTP on
-a shared network the token can be read. Use signed images in any case: whoever controls the
-server or its artifact store could otherwise install anything.
-
-Moving an existing device to the OTA layout (`partitions_ota.csv`, two slots of 1.94 MB in 4 MB
-of flash) and to the rollback bootloader needs one flash over USB. NVS stays where it was, so the
-device keeps its NetBird identity.
+Releases up to 0.4.0 had this built in (`CONFIG_NBL_OTA`, `CONFIG_NBL_HAWKBIT`); it was moved
+out of the library in 0.5.0.
 
 ## Unattended devices
 
 For a device nobody can reach to power-cycle (a routing peer at a remote site):
-
-- [Firmware updates](#firmware-updates) over NetBird, with rollback if a new firmware cannot
-  connect.
 
 - `CONFIG_NBL_OFFLINE_REBOOT=y` (off by default), `CONFIG_NBL_OFFLINE_REBOOT_MIN` (default 15):
   the chip restarts when it has gone that long without a network map and its home relay. The
@@ -665,25 +572,6 @@ For a device nobody can reach to power-cycle (a routing peer at a remote site):
 - The example retries Wi-Fi forever (`CONFIG_EXAMPLE_WIFI_CONN_MAX_RETRY=2147483647`). ESP-IDF's
   `example_connect()` otherwise gives up after 6 retries (about 15 s) and never tries again.
 - [SSO login](#sso-login) warnings and renewal while the tunnel works, or no login expiry at all.
-- The example's status LED (`CONFIG_EXAMPLE_STATUS_LED`, on by default for the ESP32-S3, C6 and
-  C3) tells whoever is on site what the device is doing:
-
-  | LED | Meaning |
-  |---|---|
-  | green | connected: network map and home relay |
-  | yellow | connected, but the home relay is down |
-  | green, magenta blink every 2 s | the SSO login expires within `CONFIG_NBL_SSO_WARN_H` hours |
-  | green, cyan blink every 2 s | new firmware on trial |
-  | blue, slow blink | connecting to NetBird |
-  | white, slow blink | starting: no network or clock yet |
-  | magenta, fast blink | an SSO code waits for a person (`sso_url`, `sso_code` in `/status`) |
-  | cyan, fast blink | firmware update in progress |
-  | red, double flash | login rejected (`last_error`) |
-
-  An addressable RGB LED (WS2812, `CONFIG_EXAMPLE_STATUS_LED_GPIO`: 48 on the ESP32-S3-DevKitC-1
-  v1.0 and its clones, 38 on v1.1, 8 on the C6 and C3 boards) or a plain LED
-  (`CONFIG_EXAMPLE_STATUS_LED_PLAIN`), which shows each state as its own blink pattern. On
-  YD-ESP32-S3 clones the "RGB" solder pad must be closed for the LED to work.
 
 ## Tuning
 
@@ -721,7 +609,7 @@ The settings, all in the example's `sdkconfig.defaults`:
 
 | Level | What | How |
 |---|---|---|
-| Host | unit tests for every platform-independent part (WebSocket, relay messages, gRPC framing, HTTP/2 + HPACK incl. RFC 7541 test vectors, firewall and network map, STUN and ICE, SSO, peer metadata, debug bundles, hawkBit answers), built with ASan + UBSan | `tests/host/run.sh` |
+| Host | unit tests for every platform-independent part (WebSocket, relay messages, gRPC framing, HTTP/2 + HPACK incl. RFC 7541 test vectors, firewall and network map, STUN and ICE, SSO, peer metadata, debug bundles), built with ASan + UBSan | `tests/host/run.sh` |
 | Host | libFuzzer targets for every parser that sees server data, plus regression inputs | `tests/host/run.sh 60` (seconds per target) |
 | QEMU | ESP32 with emulated Ethernet against a real NetBird server | `tools/build.sh qemu && tools/qemu_run.sh 300` |
 | End to end | ping, HTTP, echo, 200 KB transfer with SHA-256, closed port really closed, ACL counters | `tools/e2e_test.sh <device-ip>` |
@@ -745,9 +633,6 @@ The settings, all in the example's `sdkconfig.defaults`:
   group, or pass the key at run time. After a successful registration the key is no longer used.
   With [SSO login](#sso-login) the firmware holds no key at all; whoever confirms the code first
   owns the peer, so confirm only codes your own device shows.
-- **Firmware updates** (`CONFIG_NBL_OTA`): use [signed images](#firmware-updates), keep the
-  example's `CONFIG_EXAMPLE_OTA_TOKEN` in `sdkconfig.defaults.local`, and allow port 80 of the
-  device only to the peers that should update it.
 - TLS certificates are verified against the ESP-IDF certificate bundle (the example uses the
   *common CAs* subset; switch to the full bundle if your server's CA is missing). This needs a
   correct clock; SNTP is built in.

@@ -8,25 +8,22 @@
 //   GET  /fetch?ip=A.B.C.D&port=N
 //                     the device itself opens a TCP connection, sends "GET / HTTP/1.0" and reports
 //                     the status line (shows that replies to outgoing connections pass the firewall)
-//   POST /ota         firmware update: the image as the body (curl --data-binary @fw.bin), with
-//                     "Authorization: Bearer <CONFIG_EXAMPLE_OTA_TOKEN>", only to the NetBird address;
-//                     the device restarts into the new image on trial (CONFIG_NBL_OTA)
-//   POST /ota/check[?url=U]  the same token: checks CONFIG_NBL_OTA_URL (or U) for a new image now
-//   POST /hawkbit/poll        the same token: polls the hawkBit server now (CONFIG_NBL_HAWKBIT)
-//   POST /hawkbit/token       the same token: the body is this device's hawkBit target token
+//   GET  /events      the last client events as JSON
+//   GET  /resolve?name=N   getaddrinfo() and nbl_dns_lookup() for a name
 //   POST /sso/renew   renews the SSO login now (only to the NetBird address): the code to confirm
 //                     appears in /status (sso_url, sso_code)
 //   TCP  8081         echo server that the test policy deliberately does NOT allow
 //
-// The status LED (CONFIG_EXAMPLE_STATUS_LED) shows the NetBird state: see status_led.c.
+// A test and demonstration app for the library: firmware updates, a settings page or an LED are
+// up to the application that uses netbird-lite.
 #include <errno.h>
 #include <fcntl.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
+#include "esp_app_desc.h"
 #include "esp_event.h"
-#include "status_led.h"
 #include "esp_heap_caps.h"
 #include "esp_http_server.h"
 #include "esp_log.h"
@@ -129,35 +126,18 @@ static esp_err_t events_get(httpd_req_t *req)
     return r;
 }
 
-/* Text from a server (a file name, an error) inside a JSON string: no quote, backslash or control. */
-static void json_safe(char *s)
-{
-    for (; *s; s++) {
-        if (*s == '"' || *s == '\\' || (unsigned char)*s < 0x20) {
-            *s = '?';
-        }
-    }
-}
-
 static esp_err_t status_get(httpd_req_t *req)
 {
     nbl_status_t st;
     nbl_get_status(&st);
-    nbl_ota_status_t ota;
-    nbl_ota_get_status(&ota);
-    nbl_hawkbit_status_t hb;
-    nbl_hawkbit_get_status(&hb);
-    json_safe(ota.last);
-    json_safe(hb.last);
-    json_safe(hb.action);
-    char buf[1600];
+    char buf[1400];
     snprintf(buf, sizeof(buf),
-             "{\"fw\":\"%s\",\"fw_slot\":\"%s\",\"fw_trial\":%d,\"ota\":\"%s\",\"hawkbit\":\"%s\",\"hawkbit_action\":\"%s\",\"state\":%d,\"sso_url\":\"%s\",\"sso_code\":\"%s\",\"sso_expires\":%lld,\"sso_renewing\":%d,\"ip\":\"%s\",\"pubkey\":\"%s\",\"signal\":%d,\"relay\":%d,\"relays\":%d,\"peers\":%d,\"peers_up\":%d,\"peers_direct\":%d,\"peers_idle\":%d,\"peers_waiting\":%d,"
+             "{\"fw\":\"%s\",\"state\":%d,\"sso_url\":\"%s\",\"sso_code\":\"%s\",\"sso_expires\":%lld,\"sso_renewing\":%d,\"ip\":\"%s\",\"pubkey\":\"%s\",\"signal\":%d,\"relay\":%d,\"relays\":%d,\"peers\":%d,\"peers_up\":%d,\"peers_direct\":%d,\"peers_idle\":%d,\"peers_waiting\":%d,"
              "\"rules\":%d,\"relay_rx\":%u,\"relay_tx\":%u,\"relay_dropped\":%u,\"relay_reconnects\":%u,"
              "\"acl_pass\":%u,\"acl_drop\":%u,\"routes\":%d,\"route_rules\":%d,\"fwd_pass\":%u,\"client_routes\":%d,\"domain_routes\":%d,\"domain_route_ips\":%d,\"domain_routes_served\":%d,\"fwd_ips\":%d,\"dns_names\":%d,"
              "\"heap\":%u,\"heap_min\":%u,\"heap_largest\":%u,"
              "\"stack_ctrl\":%u,\"stack_relay\":%u,\"stack_tcpip\":%u,\"stack_main\":%u,\"stack_fwd\":%u,\"stack_httpd\":%u}\n",
-             ota.version, ota.slot, ota.trial, ota.last, hb.enabled ? hb.last : "off", hb.action, st.state, st.sso_url, st.sso_code, (long long)st.sso_expires, st.sso_renewing, st.ip, st.pubkey, st.signal_up, st.relay_up, st.relays, st.peers, st.peers_up, st.peers_direct, st.peers_idle, st.peers_waiting, st.acl_rules,
+             esp_app_get_description()->version, st.state, st.sso_url, st.sso_code, (long long)st.sso_expires, st.sso_renewing, st.ip, st.pubkey, st.signal_up, st.relay_up, st.relays, st.peers, st.peers_up, st.peers_direct, st.peers_idle, st.peers_waiting, st.acl_rules,
              (unsigned)st.relay_rx, (unsigned)st.relay_tx, (unsigned)st.relay_dropped, (unsigned)st.relay_reconnects,
              (unsigned)st.acl_pass, (unsigned)st.acl_drop, st.routes, st.route_rules, (unsigned)st.fwd_pass, st.client_routes, st.domain_routes, st.domain_route_ips, st.domain_routes_served, st.domain_route_fwd_ips, st.dns_names,
              (unsigned)esp_get_free_heap_size(),
@@ -167,10 +147,6 @@ static esp_err_t status_get(httpd_req_t *req)
     return httpd_resp_send(req, buf, HTTPD_RESP_USE_STRLEN);
 }
 
-/* ---- firmware updates ---- */
-
-/* Requests that may change the firmware: the token, and only over NetBird (the request came to
- * the device's NetBird address, so NetBird's access policies decide who can reach it). */
 static esp_err_t send_409(httpd_req_t *req, const char *msg)
 {
     httpd_resp_set_status(req, "409 Conflict");
@@ -197,134 +173,6 @@ static bool over_netbird(httpd_req_t *req)
         return false;
     }
     return true;
-}
-
-static bool ota_allowed(httpd_req_t *req)
-{
-    const char *tok = CONFIG_EXAMPLE_OTA_TOKEN;
-    if (!tok[0]) {
-        httpd_resp_send_err(req, HTTPD_403_FORBIDDEN, "OTA disabled (CONFIG_EXAMPLE_OTA_TOKEN is empty)");
-        return false;
-    }
-    if (!over_netbird(req)) {
-        return false;
-    }
-    char auth[96];
-    if (httpd_req_get_hdr_value_str(req, "Authorization", auth, sizeof(auth)) != ESP_OK ||
-        strncmp(auth, "Bearer ", 7) != 0) {
-        httpd_resp_send_err(req, HTTPD_401_UNAUTHORIZED, "token required");
-        return false;
-    }
-    const char *a = auth + 7;
-    size_t al = strlen(a), tl = strlen(tok);
-    unsigned d = (unsigned)(al ^ tl);
-    for (size_t i = 0; i < tl; i++) { /* constant time over the token */
-        d |= (unsigned)(tok[i] ^ (i < al ? a[i] : 0));
-    }
-    if (d) {
-        ESP_LOGW(TAG, "OTA request with a wrong token");
-        httpd_resp_send_err(req, HTTPD_401_UNAUTHORIZED, "wrong token");
-        return false;
-    }
-    return true;
-}
-
-static esp_err_t ota_post(httpd_req_t *req)
-{
-    if (!ota_allowed(req)) {
-        return ESP_OK;
-    }
-    if (req->content_len == 0) {
-        return httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "send the image as the body");
-    }
-    const char *why = NULL;
-    nbl_ota_t *o = nbl_ota_begin(req->content_len, &why);
-    if (!o) {
-        return send_409(req, why);
-    }
-    char *buf = malloc(4096);
-    size_t left = req->content_len;
-    while (buf && left) {
-        int n = httpd_req_recv(req, buf, left < 4096 ? left : 4096);
-        if (n == HTTPD_SOCK_ERR_TIMEOUT) {
-            continue;
-        }
-        if (n <= 0) {
-            why = "the upload stopped";
-            break;
-        }
-        if (nbl_ota_write(o, buf, (size_t)n, &why) != ESP_OK) {
-            break;
-        }
-        left -= (size_t)n;
-    }
-    free(buf);
-    if (left || !buf) {
-        why = why ? why : "out of memory";
-        nbl_ota_abort(o, why);
-        return httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, why);
-    }
-    if (nbl_ota_finish(o, &why) != ESP_OK) {
-        return httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, why);
-    }
-    httpd_resp_sendstr(req, "installed, restarting: the new firmware is on trial until it connects\n");
-    vTaskDelay(pdMS_TO_TICKS(500));
-    esp_restart();
-    return ESP_OK;
-}
-
-static esp_err_t ota_check_post(httpd_req_t *req)
-{
-    if (!ota_allowed(req)) {
-        return ESP_OK;
-    }
-    char q[300], url[256] = "";
-    if (httpd_req_get_url_query_str(req, q, sizeof(q)) == ESP_OK) {
-        httpd_query_key_value(q, "url", url, sizeof(url));
-    }
-    esp_err_t e = nbl_ota_check(url[0] ? url : NULL);
-    if (e == ESP_ERR_INVALID_ARG) {
-        return httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "no URL: ?url= or CONFIG_NBL_OTA_URL");
-    }
-    if (e != ESP_OK) {
-        return send_409(req, "busy, on trial or OTA disabled (see /status)");
-    }
-    return httpd_resp_sendstr(req, "checking: see \"ota\" in /status\n");
-}
-
-/* hawkBit: poll now instead of at the next interval */
-static esp_err_t hawkbit_poll_post(httpd_req_t *req)
-{
-    if (!ota_allowed(req)) {
-        return ESP_OK;
-    }
-    if (nbl_hawkbit_poll() != ESP_OK) {
-        return send_409(req, "hawkBit is off or has no target token (see \"hawkbit\" in /status)");
-    }
-    return httpd_resp_sendstr(req, "polling: see \"hawkbit\" in /status\n");
-}
-
-/* hawkBit: this device's target security token, as the request body (empty: remove it) */
-static esp_err_t hawkbit_token_post(httpd_req_t *req)
-{
-    if (!ota_allowed(req)) {
-        return ESP_OK;
-    }
-    char t[80];
-    if (req->content_len >= sizeof(t)) {
-        return httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "token too long");
-    }
-    int got = 0, n;
-    while (got < (int)req->content_len && (n = httpd_req_recv(req, t + got, req->content_len - got)) > 0) {
-        got += n;
-    }
-    t[got] = 0;
-    t[strcspn(t, "\r\n")] = 0;
-    esp_err_t e = nbl_hawkbit_set_token(t);
-    if (e != ESP_OK) {
-        return send_409(req, esp_err_to_name(e));
-    }
-    return httpd_resp_sendstr(req, t[0] ? "token stored\n" : "token removed\n");
 }
 
 /* ---- SSO login ---- */
@@ -519,7 +367,6 @@ void app_main(void)
     ESP_ERROR_CHECK(nvs_flash_init());
     ESP_ERROR_CHECK(esp_netif_init());
     ESP_ERROR_CHECK(esp_event_loop_create_default());
-    status_led_start(); /* white blink until the network and clock are there */
     ESP_ERROR_CHECK(example_connect());
 #if CONFIG_EXAMPLE_CONNECT_WIFI && CONFIG_EXAMPLE_WIFI_PS_NONE
     /* Wi-Fi modem sleep adds up to one beacon interval (~100 ms) of latency per received packet. */
@@ -528,8 +375,8 @@ void app_main(void)
 
     httpd_config_t hc = HTTPD_DEFAULT_CONFIG();
     hc.stack_size = 6144; /* the default 4096 overflowed in /status (buffer, nbl_status_t, printf) */
-    hc.max_uri_handlers = 15;
-    hc.lru_purge_enable = true; /* an upload that stalls does not keep the last socket */
+    hc.max_uri_handlers = 10;
+    hc.lru_purge_enable = true;
     httpd_handle_t srv = NULL;
     if (httpd_start(&srv, &hc) == ESP_OK) {
         const httpd_uri_t uris[] = {
@@ -540,10 +387,6 @@ void app_main(void)
             {.uri = "/blob", .method = HTTP_GET, .handler = blob_get},
             {.uri = "/fetch", .method = HTTP_GET, .handler = fetch_get},
             {.uri = "/resolve", .method = HTTP_GET, .handler = resolve_get},
-            {.uri = "/ota", .method = HTTP_POST, .handler = ota_post},
-            {.uri = "/ota/check", .method = HTTP_POST, .handler = ota_check_post},
-            {.uri = "/hawkbit/poll", .method = HTTP_POST, .handler = hawkbit_poll_post},
-            {.uri = "/hawkbit/token", .method = HTTP_POST, .handler = hawkbit_token_post},
             {.uri = "/sso/renew", .method = HTTP_POST, .handler = sso_renew_post},
         };
         for (size_t i = 0; i < sizeof(uris) / sizeof(uris[0]); i++) {

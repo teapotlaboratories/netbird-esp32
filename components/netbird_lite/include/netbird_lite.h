@@ -43,7 +43,7 @@
 // relay, as the official client does (CONFIG_NBL_RELAY_CONNS connections at most).
 //
 // Version: the device reports NetBird version 0.85.0 with the netbird-lite release as build
-// metadata ("0.85.0+netbird-lite.0.4.0"), so it receives port-range rules and no longer holds the
+// metadata ("0.85.0+netbird-lite.0.5.0"), so it receives port-range rules and no longer holds the
 // account's DNS forwarder port back, and peers use lazy connections with it (0.45.0 or newer).
 // See NBL_VERSION in src/nbl_ctrl.c for every version gate.
 //
@@ -53,7 +53,7 @@
 #pragma once
 
 /** Version of this component (also sent as user agent and in the reported NetBird version). */
-#define NETBIRD_LITE_VERSION "0.4.0"
+#define NETBIRD_LITE_VERSION "0.5.0"
 
 #include <stdbool.h>
 #include <stddef.h>
@@ -194,11 +194,6 @@ typedef enum {
     NBL_EVT_OFFLINE_REBOOT,     /* SYSTEM CRITICAL: CONFIG_NBL_OFFLINE_REBOOT restarts the chip now */
     NBL_EVT_REMOTE_JOB,         /* SYSTEM INFO: a remote job is done (meta: job, upload_key) */
     NBL_EVT_REMOTE_JOB_FAILED,  /* SYSTEM WARNING: a remote job failed or was refused (meta: job, reason) */
-    NBL_EVT_OTA_STARTED,        /* SYSTEM INFO: a firmware image is being received (meta: source, version) */
-    NBL_EVT_OTA_INSTALLED,      /* SYSTEM INFO: a new firmware is installed, the restart follows (meta: source, version) */
-    NBL_EVT_OTA_FAILED,         /* SYSTEM WARNING: an update failed or was refused (meta: source, reason) */
-    NBL_EVT_OTA_CONFIRMED,      /* SYSTEM INFO: the new firmware connected and is kept (meta: version) */
-    NBL_EVT_OTA_ROLLED_BACK,    /* SYSTEM ERROR: the last update was undone (meta: version, running) */
     NBL_EVT_SSO_EXPIRING,       /* AUTHENTICATION WARNING: the SSO login expires soon (meta: expires,
                                    minutes, final=1 at CONFIG_NBL_SSO_RENEW_MIN, when the renewal starts) */
     NBL_EVT_SSO_RENEWED,        /* AUTHENTICATION INFO: the login was renewed (meta: expires) */
@@ -228,61 +223,6 @@ typedef void (*nbl_event_cb_t)(const nbl_event_t *ev, void *arg);
 void nbl_set_event_cb(nbl_event_cb_t cb, void *arg);
 /** Copies up to max of the last NBL_EVENT_HISTORY events, oldest first. Thread-safe. */
 int nbl_get_events(nbl_event_t *out, int max);
-
-/* ---- Firmware updates (CONFIG_NBL_OTA) ----
- * A new image runs on trial after the restart: it is kept once it had a network map and its home
- * relay for a minute; a crash or reset before that, or CONFIG_NBL_OTA_CONFIRM_MIN minutes without
- * it, goes back to the previous image. No update is taken while the running one is on trial.
- * With signed app images (CONFIG_SECURE_SIGNED_APPS_NO_SECURE_BOOT) only an image signed with the
- * running image's key is installed. Without CONFIG_NBL_OTA these functions refuse. */
-
-typedef struct nbl_ota nbl_ota_t;
-
-/** Starts receiving an image into the free OTA slot; size = its length, 0 if unknown. NULL with
- *  the reason in *why (another update running, image on trial, no OTA partition). */
-nbl_ota_t *nbl_ota_begin(size_t size, const char **why);
-/** The next bytes of the image. The first ones are checked: an ESP-IDF image of the same project.
- *  On an error, call nbl_ota_abort(). */
-esp_err_t nbl_ota_write(nbl_ota_t *o, const void *data, size_t len, const char **why);
-/** Checks the whole image (with signed app images: its signature) and selects it for the next
- *  boot. Frees o. ESP_OK: restart (esp_restart()) to run it on trial. */
-esp_err_t nbl_ota_finish(nbl_ota_t *o, const char **why);
-/** Gives up an update (frees o); why goes to the log and the event. */
-void nbl_ota_abort(nbl_ota_t *o, const char *why);
-/** Checks the image at url (NULL: CONFIG_NBL_OTA_URL) in its own task: only its first bytes are
- *  read when its version is the running one or one that was rolled back; otherwise it is
- *  installed and the device restarts. HTTPS (certificate bundle), or HTTP with
- *  CONFIG_ESP_HTTPS_OTA_ALLOW_HTTP. With CONFIG_NBL_OTA_URL set the client checks by itself 5
- *  minutes after start and then every CONFIG_NBL_OTA_CHECK_MIN minutes. */
-esp_err_t nbl_ota_check(const char *url);
-
-typedef struct {
-    bool enabled;     /* CONFIG_NBL_OTA */
-    bool trial;       /* the running image is on trial */
-    bool busy;        /* an update is running */
-    char version[32]; /* running firmware */
-    char slot[17];    /* running partition */
-    char last[80];    /* the last result: "confirmed 1.2.0", "failed: ...", "up to date (1.2.0)" */
-} nbl_ota_status_t;
-void nbl_ota_get_status(nbl_ota_status_t *s);
-
-/* ---- Updates from an Eclipse hawkBit server (CONFIG_NBL_HAWKBIT) ----
- * The client polls CONFIG_NBL_HAWKBIT_URL as target "NetBird host name", installs what is assigned
- * through the update path above and reports the result. Without CONFIG_NBL_HAWKBIT these refuse. */
-
-/** Stores this device's target security token in NVS (NULL or "": removes it) and polls soon. */
-esp_err_t nbl_hawkbit_set_token(const char *token);
-/** Polls now instead of at the next interval. ESP_ERR_INVALID_STATE without a URL or token. */
-esp_err_t nbl_hawkbit_poll(void);
-
-typedef struct {
-    bool enabled;           /* CONFIG_NBL_HAWKBIT and a URL */
-    bool token;             /* a target token is set */
-    char controller_id[40]; /* the target's name on the server */
-    char action[24];        /* the action being handled or awaiting its result, "" if none */
-    char last[96];          /* the last result: "no update", "installed 1.2.0, restarting", ... */
-} nbl_hawkbit_status_t;
-void nbl_hawkbit_get_status(nbl_hawkbit_status_t *s);
 
 #ifdef __cplusplus
 }

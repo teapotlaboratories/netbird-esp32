@@ -11,13 +11,10 @@ idf_component_register(
         "src/nbl_events.c"
         "src/nbl_fwd.c"
         "src/nbl_grpc.c"
-        "src/nbl_hawkbit.c"
-        "src/nbl_hawkbit_esp.c"
         "src/nbl_ice.c"
         "src/nbl_meta.c"
         "src/nbl_h2p.c"
         "src/nbl_netmap.c"
-        "src/nbl_ota.c"
         "src/nbl_relay.c"
         "src/nbl_relaymsg.c"
         "src/nbl_slots.c"
@@ -61,10 +58,6 @@ idf_component_register(
         esp_system
         vfs
         bootloader_support
-        app_update
-        esp_app_format
-        esp_https_ota
-        esp_http_client
 )
 if(CONFIG_NBL_H2_NGHTTP2)
     # The nghttp2 fallback is opt-in so that normal builds neither download nor compile it.

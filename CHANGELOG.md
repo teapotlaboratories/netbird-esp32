@@ -4,7 +4,18 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the project uses
 [Semantic Versioning](https://semver.org/).
 
-## [Unreleased]
+## [0.5.0] - 2026-12-12
+
+### Removed
+
+- Firmware updates and hawkBit (`CONFIG_NBL_OTA*`, `CONFIG_NBL_HAWKBIT*`, `nbl_ota_*()`,
+  `nbl_hawkbit_*()`, the `NBL_EVT_OTA_*` events): netbird-lite is a library for NetBird only, and
+  updates belong to the application. The README shows how an application confirms a new image
+  with `nbl_get_status()` (`NBL_SYNCED` and the home relay) for the bootloader's rollback.
+  Breaking: the event numbers after `NBL_EVT_REMOTE_JOB_FAILED` changed; use the names.
+- Example: `POST /ota`, `/ota/check`, `/hawkbit/poll`, `/hawkbit/token`, the OTA token, the status
+  LED and the two-slot partition table (one 1.5 MB app partition now). It stays a test and
+  demonstration app for the library.
 
 ## [0.4.0] - 2026-12-11
 
@@ -222,3 +233,5 @@ First public release. Developed by Insight-IT GmbH.
 [0.3.0]: https://github.com/teapotlaboratories/netbird-esp32/tree/v0.3.0
 
 [0.4.0]: https://github.com/teapotlaboratories/netbird-esp32/tree/v0.4.0
+
+[0.5.0]: https://github.com/teapotlaboratories/netbird-esp32/tree/v0.5.0

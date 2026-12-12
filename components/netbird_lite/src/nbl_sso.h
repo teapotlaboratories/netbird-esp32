@@ -50,12 +50,6 @@ int nbl_sso_form_add(char *out, size_t cap, int pos, const char *k, const char *
 int nbl_json_str(const char *js, size_t n, const char *key, char *out, size_t cap);
 /** As nbl_json_str for a non-negative integer member. Returns 0 or -1. */
 int nbl_json_int(const char *js, size_t n, const char *key, long *v);
-/** The value of the top-level member key, of any type: *v points into js, *vn is its length (a
- *  nested object or array to search with these functions again). Returns 0 or -1. */
-int nbl_json_get(const char *js, size_t n, const char *key, const char **v, size_t *vn);
-/** Element i (from 0) of the JSON array js, of any type, as nbl_json_get. Returns 0 or -1 (not an
- *  array, fewer elements, malformed). */
-int nbl_json_at(const char *js, size_t n, size_t i, const char **v, size_t *vn);
 
 /** Parses an HTTP/1.1 response held whole in buf (the server closed the connection or the body
  *  is complete). Decodes a chunked body in place. Returns the status code with *body and *blen set,

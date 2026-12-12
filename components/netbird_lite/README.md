@@ -34,8 +34,8 @@ NetBird address, the peer count and relay/firewall counters; `nbl_set_event_cb()
 
 ## Footprint
 
-With ESP-IDF 5.4.1, `-Os` and the example's settings (direct connections, routing, DNS, SSO,
-firmware updates and hawkBit included): about 104 KB of flash on ESP32, 123 KB on ESP32-C6, plus
+With ESP-IDF 5.4.1, `-Os` and the example's settings (direct connections, routing, DNS, SSO and
+debug bundles included): about 103 KB of flash on ESP32, 121 KB on ESP32-C6, plus
 18 KB of static RAM. Most features can be left out in Kconfig. Release 0.2.0 measured 46-50 ms
 ping and 143-146 kB/s for a 200 KB download through the relay on an ESP32-C6 over Wi-Fi.
 
@@ -55,9 +55,8 @@ ping and 143-146 kB/s for a 200 KB download through the relay on an ESP32-C6 ove
   certificate checks do not.
 - Remote jobs: debug bundles from the dashboard with `CONFIG_NBL_REMOTE_JOBS` (status, network map,
   settings, last log lines; anonymized on request), refused without it.
-- Firmware updates (`CONFIG_NBL_OTA`): an image uploaded over NetBird or pulled from a URL, or
-  assigned in an Eclipse hawkBit server (`CONFIG_NBL_HAWKBIT`); signed images, trial and
-  rollback.
+- NetBird only: firmware updates, provisioning and settings pages are the application's job
+  (up to 0.4.0 the component had firmware updates and hawkBit built in).
 - Inbound filtering only (port ranges included).
 - At most `CONFIG_NBL_MAX_PEERS` connections at a time (default 4, up to 250); further peers of
   the network map (`CONFIG_NBL_MAP_PEERS`) wait and get a slot when they offer a connection or the
