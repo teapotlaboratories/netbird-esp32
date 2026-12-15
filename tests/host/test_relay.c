@@ -447,6 +447,54 @@ static void test_url(void)
     CHECK(url("rels://1234567890123456", NULL, 0));
 }
 
+/* nbl_relay sends queued packets as client frames back to back in one buffer: each one must be
+ * built into the space left, and a server must read them as separate, intact messages. */
+static size_t srv_frame(const uint8_t *b, size_t n, uint8_t *out, size_t *out_len)
+{
+    if (n < 2 || !(b[1] & 0x80)) {
+        return 0; /* client frames are always masked */
+    }
+    size_t len = b[1] & 0x7f, o = 2;
+    if (len == 126) {
+        len = (size_t)b[2] << 8 | b[3];
+        o = 4;
+    } else if (len == 127) {
+        return 0; /* not used here */
+    }
+    if (o + 4 + len > n) {
+        return 0;
+    }
+    for (size_t i = 0; i < len; i++) {
+        out[i] = b[o + 4 + i] ^ b[o + (i & 3)];
+    }
+    *out_len = len;
+    return o + 4 + len;
+}
+
+static void test_batch(void)
+{
+    static const size_t lens[] = {2, 1400, 125, 126, 8820};
+    static uint8_t pay[5][8820], batch[16 * 1024], got[8820];
+    const uint8_t mask[4] = {0xa5, 0x5a, 0x0f, 0xf0};
+    size_t fl = 0;
+    for (int i = 0; i < 4; i++) {
+        memset(pay[i], 0x30 + i, lens[i]);
+        int n = nbl_ws_build(0x2, pay[i], lens[i], mask, batch + fl, sizeof(batch) - fl);
+        CHECK(n == (int)(lens[i] + (lens[i] < 126 ? 6 : 8)));
+        fl += n > 0 ? (size_t)n : 0;
+    }
+    /* a frame that does not fit the space left is refused, so the caller writes the batch first */
+    CHECK(nbl_ws_build(0x2, pay[4], lens[4], mask, batch + fl, 8820 + 7) < 0);
+    CHECK(nbl_ws_build(0x2, pay[4], lens[4], mask, batch + fl, 8820 + 8) == 8820 + 8);
+    size_t off = 0;
+    for (int i = 0; i < 4; i++) {
+        size_t gl = 0, used = srv_frame(batch + off, fl - off, got, &gl);
+        CHECK(used > 0 && batch[off] == 0x82 && gl == lens[i] && !memcmp(got, pay[i], gl));
+        off += used;
+    }
+    CHECK(off == fl);
+}
+
 int main(void)
 {
     test_lengths();
@@ -454,6 +502,7 @@ int main(void)
     test_strict();
     test_pong_burst();
     test_build();
+    test_batch();
     test_handshake();
     test_relaymsg();
     test_url();

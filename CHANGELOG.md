@@ -4,6 +4,26 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the project uses
 [Semantic Versioning](https://semver.org/).
 
+## [0.5.1] - 2026-12-15
+
+### Fixed
+
+- Relay, management and signal connections now set `TCP_NODELAY`. With Nagle's algorithm every
+  small write waited until the previous one was acknowledged. On a production relay path with a
+  235 ms round trip, 23 of 37 relayed packets in a capture waited a full round trip. The other
+  client's ping during an exit-node download dropped from 2.3 s to 0.28 s, worst-case idle ping
+  from 729 to 515 ms.
+- Relay: a write that cannot proceed waits for the socket instead of sleeping one tick (10 ms at
+  `CONFIG_FREERTOS_HZ=100`).
+- A long host name in an error message no longer fails `-O2` builds (`-Wformat-truncation`).
+
+### Changed
+
+- Relay: queued packets leave as consecutive WebSocket frames in one write (up to 16 KB) instead
+  of one TLS record each. Exit node over a LAN relay (ESP32-S3, 160 MHz): download 1.68 → 2.2
+  Mbit/s, upload 1.23 → 2.66 Mbit/s. The send buffer per relay connection grows from 8.8 to
+  16 KB.
+
 ## [0.5.0] - 2026-12-12
 
 ### Removed
@@ -235,3 +255,5 @@ First public release. Developed by Insight-IT GmbH.
 [0.4.0]: https://github.com/teapotlaboratories/netbird-esp32/tree/v0.4.0
 
 [0.5.0]: https://github.com/teapotlaboratories/netbird-esp32/tree/v0.5.0
+
+[0.5.1]: https://github.com/teapotlaboratories/netbird-esp32/tree/v0.5.1

@@ -14,7 +14,7 @@
 #include "esp_log.h"
 #include "esp_timer.h"
 #include "esp_tls.h"
-#include "lwip/sockets.h" /* struct ifreq */
+#include "lwip/sockets.h" /* struct ifreq, TCP_NODELAY */
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 #include "mbedtls/ssl.h"
@@ -288,6 +288,10 @@ nbl_h2_t *nbl_h2_open(const char *host, int port, int timeout_ms)
         return NULL;
     }
     esp_tls_get_conn_sockfd(h->tls, &h->fd);
+    /* Small gRPC writes (signal messages, pings) go out at once: Nagle would hold each one until
+     * the previous one is acknowledged, a full round trip on a slow uplink. */
+    int one = 1;
+    setsockopt(h->fd, IPPROTO_TCP, TCP_NODELAY, &one, sizeof(one));
     snprintf(h->authority, sizeof(h->authority), "%s:%d", host, port);
 
     nghttp2_session_callbacks *cbs;

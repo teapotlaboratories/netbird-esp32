@@ -416,7 +416,10 @@ static void set_state(nbl_state_t s)
 
 static void set_err(const char *fmt, const char *a)
 {
-    snprintf(C.st.last_error, sizeof(C.st.last_error), fmt, a ? a : "");
+    /* A long host name or server message is cut to fit: the start is the useful part. */
+    char t[sizeof(C.st.last_error) + 160];
+    snprintf(t, sizeof(t), fmt, a ? a : "");
+    strlcpy(C.st.last_error, t, sizeof(C.st.last_error));
     ESP_LOGW(TAG, "%s", C.st.last_error);
     st_publish();
 }

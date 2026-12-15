@@ -47,6 +47,10 @@ static const char *TAG = "nbl_relay";
 #define TXQ_DEPTH 24
 #define TXQ_CTRL_RESERVE 4 /* slots only WireGuard handshake messages may use */
 #define TX_BUDGET 16                   /* packets sent per loop pass before RX gets its turn */
+/* Queued packets leave as consecutive WebSocket frames in one write of up to this many bytes
+ * (fewer TLS records and TCP segments than one write per packet). Holds at least one frame. */
+#define TXB_CAP (16 * 1024)
+#define FRAME_CAP (TXB_CAP > WS_HDR_MAX + MAX_MSG ? TXB_CAP : WS_HDR_MAX + MAX_MSG)
 #define IO_TIMEOUT_US (10 * 1000000LL) /* handshake, auth response, one blocked write */
 /* Upstream shared/relay/healthcheck: the server sends a health check every 25 s
  * (defaultHealthCheckInterval) and the client gives up after defaultHeartbeatTimeout =
@@ -95,7 +99,7 @@ typedef struct {
     uint8_t *msg;        /* reassembled message */
     size_t msg_len;
     nbl_ws_t ws;
-    uint8_t *frame;      /* outgoing WebSocket frame */
+    uint8_t *frame;      /* outgoing WebSocket frames (FRAME_CAP bytes) */
 } conn_t;
 
 static struct {
@@ -129,8 +133,18 @@ static bool ending(const conn_t *c)
 
 /* ---------------- Raw I/O ---------------- */
 
-/* On WANT_READ/WANT_WRITE mbedTLS must be called again with the same data. Gives up after
- * IO_TIMEOUT_US or when the connection is being stopped. */
+/* Waits up to 100 ms until the socket is readable (want_read) or writable. */
+static void wait_sock(int fd, bool want_read)
+{
+    fd_set fs;
+    FD_ZERO(&fs);
+    FD_SET(fd, &fs);
+    struct timeval tv = {.tv_sec = 0, .tv_usec = 100 * 1000};
+    (void)select(fd + 1, want_read ? &fs : NULL, want_read ? NULL : &fs, NULL, &tv);
+}
+
+/* On WANT_READ/WANT_WRITE mbedTLS must be called again with the same data, once the socket is
+ * ready again. Gives up after IO_TIMEOUT_US or when the connection is being stopped. */
 static int tls_write_all(conn_t *c, const uint8_t *d, size_t n)
 {
     int64_t end = esp_timer_get_time() + IO_TIMEOUT_US;
@@ -141,7 +155,7 @@ static int tls_write_all(conn_t *c, const uint8_t *d, size_t n)
             off += (size_t)w;
         } else if ((w == ESP_TLS_ERR_SSL_WANT_READ || w == ESP_TLS_ERR_SSL_WANT_WRITE) && !S.stop &&
                    esp_timer_get_time() < end) {
-            vTaskDelay(1);
+            wait_sock(c->fd, w == ESP_TLS_ERR_SSL_WANT_READ);
         } else {
             return -1;
         }
@@ -200,7 +214,7 @@ static int ws_send(conn_t *c, uint8_t opcode, const uint8_t *p, size_t n)
 {
     uint8_t mask[4];
     nbl_random(mask, sizeof(mask));
-    int fl = nbl_ws_build(opcode, p, n, mask, c->frame, WS_HDR_MAX + MAX_MSG);
+    int fl = nbl_ws_build(opcode, p, n, mask, c->frame, FRAME_CAP);
     return fl < 0 ? -1 : tls_write_all(c, c->frame, (size_t)fl);
 }
 
@@ -404,6 +418,10 @@ static int relay_session(conn_t *c, const char *url, int64_t *up_us)
         ESP_LOGW(TAG, "TLS connection to %s:%d failed", host, port);
         goto out;
     }
+    /* Every relayed packet is a small write. With Nagle, a write waits until the previous one is
+     * acknowledged: one extra round trip to the relay server for most packets. */
+    int one = 1;
+    setsockopt(c->fd, IPPROTO_TCP, TCP_NODELAY, &one, sizeof(one));
     if (ws_handshake(c, host, port) < 0) {
         goto out;
     }
@@ -466,17 +484,40 @@ static int relay_session(conn_t *c, const char *url, int64_t *up_us)
             ws_send(c, NBL_WS_OP_BINARY, bye, sizeof(bye));
             break;
         }
-        /* TX */
+        /* TX: the queued packets as consecutive frames in c->frame, written together */
         struct txm m;
+        size_t fl = 0;
+        uint32_t n_pk = 0, n_by = 0;
         for (int budget = TX_BUDGET; budget > 0 && xQueueReceive(c->txq, &m, 0) == pdTRUE; budget--) {
-            int w = ws_send(c, NBL_WS_OP_BINARY, m.buf, m.len);
+            if (fl + WS_HDR_MAX + m.len > FRAME_CAP) {
+                if (tls_write_all(c, c->frame, fl) < 0) {
+                    free(m.buf);
+                    CNT_ADD(dropped, n_pk + 1);
+                    goto out;
+                }
+                CNT_ADD(tx_pkts, n_pk);
+                CNT_ADD(tx_bytes, n_by);
+                fl = n_pk = n_by = 0;
+            }
+            uint8_t mask[4];
+            nbl_random(mask, sizeof(mask));
+            int n = nbl_ws_build(NBL_WS_OP_BINARY, m.buf, m.len, mask, c->frame + fl, FRAME_CAP - fl);
+            if (n < 0) {
+                CNT_ADD(dropped, 1); /* not reached: a message fits an empty buffer */
+            } else {
+                fl += (size_t)n;
+                n_pk++;
+                n_by += m.len;
+            }
             free(m.buf);
-            if (w < 0) {
-                CNT_ADD(dropped, 1);
+        }
+        if (fl) {
+            if (tls_write_all(c, c->frame, fl) < 0) {
+                CNT_ADD(dropped, n_pk);
                 goto out;
             }
-            CNT_ADD(tx_pkts, 1);
-            CNT_ADD(tx_bytes, m.len);
+            CNT_ADD(tx_pkts, n_pk);
+            CNT_ADD(tx_bytes, n_by);
         }
         /* RX */
         int r;
@@ -571,7 +612,7 @@ static bool alloc_bufs(conn_t *c)
 {
     c->acc = malloc(ACC_CAP);
     c->msg = malloc(MAX_MSG + 32);
-    c->frame = malloc(WS_HDR_MAX + MAX_MSG);
+    c->frame = malloc(FRAME_CAP);
     return c->acc && c->msg && c->frame;
 }
 

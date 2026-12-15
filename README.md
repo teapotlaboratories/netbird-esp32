@@ -605,6 +605,13 @@ The settings, all in the example's `sdkconfig.defaults`:
 - `CONFIG_EXAMPLE_WIFI_PS_NONE=y` (example option): Wi-Fi modem sleep delays every received
   packet by up to a beacon interval. Turn it off for battery-powered devices.
 
+Before you raise the TCP window: received Wi-Fi buffers stay with lwIP until the application
+reads the socket, and the relay task does not read while one of its writes is blocked. Keep
+`CONFIG_LWIP_TCP_WND_DEFAULT` well below `CONFIG_ESP_WIFI_DYNAMIC_RX_BUFFER_NUM` x 1.6 KB. An
+ESP32-S3 with a 128 KB window and 32 RX buffers stopped receiving anything (not even ARP) under
+exit-node load until it restarted. With 128 RX buffers in PSRAM and a 64 KB window it ran, but
+the relay connection still restarted under load now and then, so 0.5.1 leaves the window as above.
+
 ## Testing
 
 | Level | What | How |
