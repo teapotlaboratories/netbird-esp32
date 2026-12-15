@@ -7,6 +7,7 @@
 #include "nbl_ws.h"
 
 #include <errno.h>
+#include <stdarg.h>
 #include <fcntl.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -100,6 +101,7 @@ typedef struct {
     size_t msg_len;
     nbl_ws_t ws;
     uint8_t *frame;      /* outgoing WebSocket frames (FRAME_CAP bytes) */
+    char why[sizeof(((nbl_relay_stats_t *)0)->last_end)]; /* why the session is ending, "" = not known */
 } conn_t;
 
 static struct {
@@ -131,6 +133,26 @@ static bool ending(const conn_t *c)
     return S.stop || c->close || (c->idx == NBL_RELAY_HOME && S.reconfig);
 }
 
+/* Records why the session ends; the first reason wins (later ones are consequences). */
+static void why(conn_t *c, const char *fmt, ...) __attribute__((format(printf, 2, 3)));
+static void why(conn_t *c, const char *fmt, ...)
+{
+    if (c->why[0]) {
+        return;
+    }
+    va_list ap;
+    va_start(ap, fmt);
+    vsnprintf(c->why, sizeof(c->why), fmt, ap);
+    va_end(ap);
+}
+
+static int sock_errno(int fd)
+{
+    int e = 0;
+    socklen_t l = sizeof(e);
+    return fd >= 0 && getsockopt(fd, SOL_SOCKET, SO_ERROR, &e, &l) == 0 ? e : -1;
+}
+
 /* ---------------- Raw I/O ---------------- */
 
 /* Waits up to 100 ms until the socket is readable (want_read) or writable. */
@@ -147,8 +169,9 @@ static void wait_sock(int fd, bool want_read)
  * ready again. Gives up after IO_TIMEOUT_US or when the connection is being stopped. */
 static int tls_write_all(conn_t *c, const uint8_t *d, size_t n)
 {
-    int64_t end = esp_timer_get_time() + IO_TIMEOUT_US;
+    int64_t t0 = esp_timer_get_time(), end = t0 + IO_TIMEOUT_US;
     size_t off = 0;
+    int rc = 0;
     while (off < n) {
         ssize_t w = esp_tls_conn_write(c->tls, d + off, n - off);
         if (w > 0) {
@@ -157,10 +180,21 @@ static int tls_write_all(conn_t *c, const uint8_t *d, size_t n)
                    esp_timer_get_time() < end) {
             wait_sock(c->fd, w == ESP_TLS_ERR_SSL_WANT_READ);
         } else {
-            return -1;
+            if (w == ESP_TLS_ERR_SSL_WANT_READ || w == ESP_TLS_ERR_SSL_WANT_WRITE) {
+                why(c, "write stalled %d s (%u of %u bytes sent)", (int)(IO_TIMEOUT_US / 1000000), (unsigned)off,
+                    (unsigned)n);
+            } else {
+                why(c, "write error -0x%04x, socket error %d", (unsigned)-w, sock_errno(c->fd));
+            }
+            rc = -1;
+            break;
         }
     }
-    return 0;
+    uint32_t ms = (uint32_t)((esp_timer_get_time() - t0) / 1000);
+    if (ms > __atomic_load_n(&S.st.stall_max_ms, __ATOMIC_RELAXED)) {
+        __atomic_store_n(&S.st.stall_max_ms, ms, __ATOMIC_RELAXED); /* a racing writer may win: fine */
+    }
+    return rc;
 }
 
 /* Reads into c->acc after dropping the bytes already parsed. Returns 0 = nothing read (timeout
@@ -174,6 +208,7 @@ static int fill(conn_t *c, int timeout_ms)
         c->acc_off = 0;
     }
     if (c->acc_len >= ACC_CAP) {
+        why(c, "receive buffer full");
         return -1;
     }
     if (esp_tls_get_bytes_avail(c->tls) <= 0) {
@@ -187,6 +222,7 @@ static int fill(conn_t *c, int timeout_ms)
         struct timeval tv = {.tv_sec = timeout_ms / 1000, .tv_usec = (timeout_ms % 1000) * 1000};
         int r = select((efd > c->fd ? efd : c->fd) + 1, &rf, NULL, NULL, &tv);
         if (r < 0) {
+            why(c, "select failed, errno %d", errno);
             return -1;
         }
         if (efd >= 0 && FD_ISSET(efd, &rf)) {
@@ -201,7 +237,12 @@ static int fill(conn_t *c, int timeout_ms)
     if (n == ESP_TLS_ERR_SSL_WANT_READ || n == ESP_TLS_ERR_SSL_WANT_WRITE) {
         return 0;
     }
-    if (n <= 0) {
+    if (n == 0) {
+        why(c, "closed by the server");
+        return -1;
+    }
+    if (n < 0) {
+        why(c, "read error -0x%04x, socket error %d", (unsigned)-n, sock_errno(c->fd));
         return -1;
     }
     c->acc_len += (size_t)n;
@@ -230,6 +271,9 @@ static int ws_next(conn_t *c)
             c->acc_off += used;
             c->last_rx = esp_timer_get_time();
         }
+        if (r < 0) {
+            why(c, "invalid WebSocket frame");
+        }
         if (r <= 0) {
             return r;
         }
@@ -238,6 +282,8 @@ static int ws_next(conn_t *c)
             return 1;
         }
         if (ev.type == NBL_WS_CLOSE) {
+            why(c, "WebSocket close from the server (code %u)",
+                ev.len >= 2 ? (unsigned)(ev.data[0] << 8 | ev.data[1]) : 0u);
             /* Answer with a Close frame that echoes the status code (RFC 6455 5.5.1). */
             ws_send(c, NBL_WS_OP_CLOSE, ev.data, ev.len >= 2 ? 2 : 0);
             return -1;
@@ -284,12 +330,14 @@ static int ws_handshake(conn_t *c, const char *host, int port)
                 sl++;
             }
             ESP_LOGE(TAG, "WebSocket upgrade rejected (status line: %.*s)", sl, (const char *)c->acc);
+            why(c, "WebSocket upgrade rejected");
             return -1;
         }
         if (fill(c, 500) < 0) {
             return -1;
         }
     }
+    why(c, "no WebSocket upgrade response");
     return -1;
 }
 
@@ -396,6 +444,7 @@ static int relay_session(conn_t *c, const char *url, int64_t *up_us)
 
     *up_us = 0;
     int64_t up_at = 0;
+    c->why[0] = 0;
     /* Fresh state for every connection: no fragment or byte of the previous one survives. */
     nbl_ws_init(&c->ws, c->msg, MAX_MSG + 32);
     c->acc_len = 0;
@@ -416,6 +465,7 @@ static int relay_session(conn_t *c, const char *url, int64_t *up_us)
     if (!c->tls || esp_tls_conn_new_sync(host, strlen(host), port, &cfg, c->tls) != 1 ||
         esp_tls_get_conn_sockfd(c->tls, &c->fd) != ESP_OK) {
         ESP_LOGW(TAG, "TLS connection to %s:%d failed", host, port);
+        why(c, "TLS connection failed");
         goto out;
     }
     /* Every relayed packet is a small write. With Nagle, a write waits until the previous one is
@@ -430,6 +480,7 @@ static int relay_session(conn_t *c, const char *url, int64_t *up_us)
     int sl = nbl_b64_dec(sig, sigbin, sizeof(sigbin));
     if (sl != 32) {
         ESP_LOGE(TAG, "token signature has %d bytes instead of 32", sl);
+        why(c, "invalid relay token");
         goto out;
     }
     uint8_t peer_id[NBL_RELAY_ID_LEN];
@@ -452,6 +503,7 @@ static int relay_session(conn_t *c, const char *url, int64_t *up_us)
         }
         if (esp_timer_get_time() >= end) {
             ESP_LOGE(TAG, "auth timed out");
+            why(c, "no auth response");
             goto out;
         }
         if (fill(c, 200) < 0) {
@@ -461,6 +513,7 @@ static int relay_session(conn_t *c, const char *url, int64_t *up_us)
     nbl_relay_msg_t rm;
     if (nbl_relay_parse(c->msg, c->msg_len, &rm) != 0 || rm.type != NBL_R_AUTH_RESP) {
         ESP_LOGE(TAG, "auth rejected or unexpected response (type %u)", c->msg_len > 1 ? c->msg[1] : 0);
+        why(c, "auth rejected");
         goto out;
     }
     size_t il = rm.payload_len < sizeof(c->instance) - 1 ? rm.payload_len : sizeof(c->instance) - 1;
@@ -538,6 +591,7 @@ static int relay_session(conn_t *c, const char *url, int64_t *up_us)
                 }
             } else if (rm.type == NBL_R_CLOSE) {
                 ESP_LOGW(TAG, "relay server %s is closing the connection", c->instance);
+                why(c, "close message from the server");
                 goto out;
             }
         }
@@ -546,6 +600,7 @@ static int relay_session(conn_t *c, const char *url, int64_t *up_us)
         }
         if (esp_timer_get_time() - c->last_rx > RX_SILENCE_S * 1000000LL) {
             ESP_LOGW(TAG, "nothing received from relay %s for %d s, reconnecting", c->instance, RX_SILENCE_S);
+            why(c, "nothing received for %d s", RX_SILENCE_S);
             goto out;
         }
         /* Sleep until data arrives or nbl_relay_send() wakes us, but not while TX is pending. */
@@ -558,10 +613,18 @@ out:
     if (c->up) {
         *up_us = esp_timer_get_time() - up_at;
     }
-    c->up = false;
+    if (!ending(c)) {
+        why(c, "unknown");
+        ESP_LOGW(TAG, "%s relay %s: session ended after %d s: %s", c->idx == NBL_RELAY_HOME ? "home" : "foreign",
+                 c->instance[0] ? c->instance : c->url, (int)(*up_us / 1000000), c->why);
+    }
     xSemaphoreTake(S.mu, portMAX_DELAY);
+    if (!ending(c)) {
+        strlcpy(S.st.last_end, c->why, sizeof(S.st.last_end)); /* before up goes false: read with it */
+    }
     c->instance[0] = 0;
     xSemaphoreGive(S.mu);
+    c->up = false;
     if (c->tls) {
         esp_tls_conn_destroy(c->tls);
         c->tls = NULL;
@@ -909,6 +972,7 @@ int nbl_relay_send(int conn, const uint8_t dst_id[NBL_RELAY_ID_LEN], const uint8
     if (m.buf && !ctrl && uxQueueSpacesAvailable(c->txq) <= TXQ_CTRL_RESERVE) {
         free(m.buf);
         m.buf = NULL;
+        CNT_ADD(qfull, 1);
     }
     if (!m.buf || nbl_relay_build_transport(m.buf, m.len, dst_id, wg, len) < 0 ||
         (ctrl ? xQueueSendToFront(c->txq, &m, 0) : xQueueSend(c->txq, &m, 0)) != pdTRUE) {
@@ -928,4 +992,12 @@ void nbl_relay_stats(nbl_relay_stats_t *s)
     s->tx_bytes = __atomic_load_n(&S.st.tx_bytes, __ATOMIC_RELAXED);
     s->reconnects = __atomic_load_n(&S.st.reconnects, __ATOMIC_RELAXED);
     s->dropped = __atomic_load_n(&S.st.dropped, __ATOMIC_RELAXED);
+    s->qfull = __atomic_load_n(&S.st.qfull, __ATOMIC_RELAXED);
+    s->stall_max_ms = __atomic_load_n(&S.st.stall_max_ms, __ATOMIC_RELAXED);
+    s->last_end[0] = 0;
+    if (S.mu) {
+        xSemaphoreTake(S.mu, portMAX_DELAY);
+        strlcpy(s->last_end, S.st.last_end, sizeof(s->last_end));
+        xSemaphoreGive(S.mu);
+    }
 }

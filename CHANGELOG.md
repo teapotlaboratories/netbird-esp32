@@ -4,6 +4,22 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the project uses
 [Semantic Versioning](https://semver.org/).
 
+## [0.5.2] - 2026-12-16
+
+### Added
+
+- Relay diagnostics: why the last relay session ended (`relay_last_end` in `nbl_status_t`, also
+  in the "Relay disconnected" event as `reason=` and in the debug bundle's status), the longest
+  time one relay write waited for its socket (`relay_stall_max_ms`) and how many of the dropped
+  packets found a relay queue full (`relay_qfull`).
+
+### Changed
+
+- ESP32-S3 example: `CONFIG_MBEDTLS_DEFAULT_MEM_ALLOC=y`. With mbedTLS buffers in internal RAM
+  only, a TLS record buffer allocation failed under exit-node load (`MBEDTLS_ERR_SSL_ALLOC_FAILED`)
+  and the relay connection restarted; with large buffers in PSRAM no restart in the same tests.
+- README Tuning: the receive queues, not the TCP window, bound the Wi-Fi RX buffers lwIP holds.
+
 ## [0.5.1] - 2026-12-15
 
 ### Fixed
@@ -257,3 +273,5 @@ First public release. Developed by Insight-IT GmbH.
 [0.5.0]: https://github.com/teapotlaboratories/netbird-esp32/tree/v0.5.0
 
 [0.5.1]: https://github.com/teapotlaboratories/netbird-esp32/tree/v0.5.1
+
+[0.5.2]: https://github.com/teapotlaboratories/netbird-esp32/tree/v0.5.2

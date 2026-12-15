@@ -3276,8 +3276,11 @@ static void bundle_status(sb_t *s)
         C.st.peers_direct, C.st.peers_waiting);
     sbf(s, "Firewall: %d inbound entries, %lu passed, %lu dropped, %lu forwarded\n", C.st.acl_rules,
         (unsigned long)C.st.acl_pass, (unsigned long)C.st.acl_drop, (unsigned long)C.st.fwd_pass);
-    sbf(s, "Relay packets: %lu received, %lu sent, %lu dropped, %lu reconnects\n", (unsigned long)C.st.relay_rx,
-        (unsigned long)C.st.relay_tx, (unsigned long)C.st.relay_dropped, (unsigned long)C.st.relay_reconnects);
+    sbf(s, "Relay packets: %lu received, %lu sent, %lu dropped (%lu queue full), %lu reconnects\n",
+        (unsigned long)C.st.relay_rx, (unsigned long)C.st.relay_tx, (unsigned long)C.st.relay_dropped,
+        (unsigned long)C.st.relay_qfull, (unsigned long)C.st.relay_reconnects);
+    sbf(s, "Relay: longest write %lu ms, last session end: %s\n", (unsigned long)C.st.relay_stall_max_ms,
+        C.st.relay_last_end[0] ? C.st.relay_last_end : "-");
     sbf(s, "Last error: %s\n", C.st.last_error[0] ? C.st.last_error : "-");
 }
 
@@ -3766,8 +3769,14 @@ static void tick(void)
     C.st.peers_direct = ice_poll(now);
     croutes_pull(now);
     croutes_tick(now);
+    nbl_relay_stats_t rs;
+    nbl_relay_stats(&rs);
     if (relay != C.st.relay_up) {
-        nbl_event_post(relay ? NBL_EVT_RELAY_UP : NBL_EVT_RELAY_DOWN, NULL, "relays=%d", nbl_relay_count());
+        if (relay || !rs.last_end[0]) {
+            nbl_event_post(relay ? NBL_EVT_RELAY_UP : NBL_EVT_RELAY_DOWN, NULL, "relays=%d", nbl_relay_count());
+        } else {
+            nbl_event_post(NBL_EVT_RELAY_DOWN, NULL, "relays=%d reason=%s", nbl_relay_count(), rs.last_end);
+        }
     }
     C.st.relay_up = relay;
     C.st.relays = nbl_relay_count();
@@ -3782,12 +3791,13 @@ static void tick(void)
         C.acl_pending = NULL;
     }
 
-    nbl_relay_stats_t rs;
-    nbl_relay_stats(&rs);
     C.st.relay_rx = rs.rx_pkts;
     C.st.relay_tx = rs.tx_pkts;
     C.st.relay_dropped = rs.dropped;
     C.st.relay_reconnects = rs.reconnects;
+    C.st.relay_qfull = rs.qfull;
+    C.st.relay_stall_max_ms = rs.stall_max_ms;
+    strlcpy(C.st.relay_last_end, rs.last_end, sizeof(C.st.relay_last_end));
 #if CONFIG_NBL_SSO
     sess_service(now);
 #endif

@@ -64,6 +64,9 @@ typedef struct {
     /* dropped: TX packets that could not be queued or sent, and received messages that were
      * rejected (unknown type, oversize transport payload). Summed over all connections. */
     uint32_t rx_pkts, tx_pkts, rx_bytes, tx_bytes, reconnects, dropped;
+    uint32_t qfull;        /* of dropped: TX packets that found the connection's queue full */
+    uint32_t stall_max_ms; /* longest time one write waited for the socket */
+    char last_end[48];     /* why the last relay session ended ("" = none ended yet) */
 } nbl_relay_stats_t;
 void nbl_relay_stats(nbl_relay_stats_t *s);
 

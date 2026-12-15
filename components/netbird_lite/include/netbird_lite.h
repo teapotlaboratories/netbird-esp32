@@ -43,7 +43,7 @@
 // relay, as the official client does (CONFIG_NBL_RELAY_CONNS connections at most).
 //
 // Version: the device reports NetBird version 0.85.0 with the netbird-lite release as build
-// metadata ("0.85.0+netbird-lite.0.5.1"), so it receives port-range rules and no longer holds the
+// metadata ("0.85.0+netbird-lite.0.5.2"), so it receives port-range rules and no longer holds the
 // account's DNS forwarder port back, and peers use lazy connections with it (0.45.0 or newer).
 // See NBL_VERSION in src/nbl_ctrl.c for every version gate.
 //
@@ -53,7 +53,7 @@
 #pragma once
 
 /** Version of this component (also sent as user agent and in the reported NetBird version). */
-#define NETBIRD_LITE_VERSION "0.5.1"
+#define NETBIRD_LITE_VERSION "0.5.2"
 
 #include <stdbool.h>
 #include <stddef.h>
@@ -107,6 +107,9 @@ typedef struct {
                               one gets a slot when it offers or this device sends to it */
     int acl_rules;         /* inbound firewall entries in effect */
     uint32_t relay_rx, relay_tx, relay_dropped, relay_reconnects; /* relay packet/connection counters */
+    uint32_t relay_qfull;        /* of relay_dropped: sent packets that found a relay queue full */
+    uint32_t relay_stall_max_ms; /* longest time one relay write waited for its socket */
+    char relay_last_end[48];     /* why the last relay session ended, "" = none ended yet */
     uint32_t acl_pass, acl_drop; /* inbound packets passed/dropped by the firewall */
     int routes;            /* routing peer: IPv4 networks forwarded for other peers */
     int route_rules;       /* routing peer: route firewall entries in effect */

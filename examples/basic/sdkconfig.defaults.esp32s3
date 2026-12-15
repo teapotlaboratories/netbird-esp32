@@ -10,6 +10,9 @@ CONFIG_SPIRAM_SPEED_80M=y
 CONFIG_SPIRAM_IGNORE_NOTFOUND=y
 CONFIG_SPIRAM_USE_MALLOC=y
 CONFIG_SPIRAM_TRY_ALLOCATE_WIFI_LWIP=y
+# mbedTLS: large buffers in PSRAM, either region as the other's fallback. With the internal-only
+# default a TLS record buffer allocation failed under exit-node load and the relay restarted.
+CONFIG_MBEDTLS_DEFAULT_MEM_ALLOC=y
 
 # With PSRAM the WireGuard peer table fits easily: room for 64 remote peers (a routing peer needs
 # one per client) and 128 firewall entries (24 bytes each). A larger account's network map is cut

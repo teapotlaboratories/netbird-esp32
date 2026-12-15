@@ -605,12 +605,21 @@ The settings, all in the example's `sdkconfig.defaults`:
 - `CONFIG_EXAMPLE_WIFI_PS_NONE=y` (example option): Wi-Fi modem sleep delays every received
   packet by up to a beacon interval. Turn it off for battery-powered devices.
 
+- ESP32-S3 also sets `CONFIG_MBEDTLS_DEFAULT_MEM_ALLOC=y`. ESP-IDF's default puts every mbedTLS
+  allocation in internal RAM, and with dynamic buffers every write allocates its record buffer.
+  Under exit-node load such an allocation failed now and then (relay session end "write error
+  -0x7f00", `MBEDTLS_ERR_SSL_ALLOC_FAILED`) and the relay connection restarted. With the default
+  allocator, allocations above `CONFIG_SPIRAM_MALLOC_ALWAYSINTERNAL` go to PSRAM and each region
+  is the other's fallback. Boards with PSRAM should set it too.
+
 Before you raise the TCP window: received Wi-Fi buffers stay with lwIP until the application
-reads the socket, and the relay task does not read while one of its writes is blocked. Keep
-`CONFIG_LWIP_TCP_WND_DEFAULT` well below `CONFIG_ESP_WIFI_DYNAMIC_RX_BUFFER_NUM` x 1.6 KB. An
-ESP32-S3 with a 128 KB window and 32 RX buffers stopped receiving anything (not even ARP) under
-exit-node load until it restarted. With 128 RX buffers in PSRAM and a 64 KB window it ran, but
-the relay connection still restarted under load now and then, so 0.5.1 leaves the window as above.
+reads the socket, one buffer per received segment however small. The receive queues bound how
+many: keep `CONFIG_LWIP_TCP_RECVMBOX_SIZE` plus `CONFIG_LWIP_TCPIP_RECVMBOX_SIZE` well below
+`CONFIG_ESP_WIFI_DYNAMIC_RX_BUFFER_NUM`. An ESP32-S3 with queues of 128 and 32 RX buffers (and a
+128 KB window) stopped receiving anything, not even ARP, under exit-node load until it
+restarted; with queues of 16 and 32, 256 RX buffers in PSRAM and a 128 KB window it ran without
+trouble. Over a relay path with a 370 ms round trip the larger window did not raise throughput,
+so the example keeps the window above.
 
 ## Testing
 
