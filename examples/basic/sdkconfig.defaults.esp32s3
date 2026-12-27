@@ -3,7 +3,8 @@
 # PSRAM: Wi-Fi and lwIP buffers may live in PSRAM, which leaves internal RAM for TLS, WireGuard
 # and, on a routing peer, the NAPT table and forwarded traffic. Octal PSRAM as on the common
 # N8R8 / N16R8 modules; for quad PSRAM (N8R2, N4R2) use CONFIG_SPIRAM_MODE_QUAD instead. A board
-# without PSRAM (or with the other mode) still boots: the PSRAM is then just not used.
+# without PSRAM (or with the other mode) still boots, but the 64 peers below do not fit into its
+# internal RAM and the tunnel never comes up: set CONFIG_NBL_MAX_PEERS to 8 or less there.
 CONFIG_SPIRAM=y
 CONFIG_SPIRAM_MODE_OCT=y
 CONFIG_SPIRAM_SPEED_80M=y

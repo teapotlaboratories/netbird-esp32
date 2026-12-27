@@ -14,6 +14,11 @@ All notable changes to this project are documented here. The format follows
   previous code. No Espressif chip that ESP-IDF 5.4 supports has hardware for this cipher.
 - README Tuning: the ESP32-S3's 32 KB instruction cache.
 
+### Fixed
+
+- README and the ESP32-S3 example defaults: a board without PSRAM starts with them, but the tunnel never
+  comes up (64 peers do not fit); it needs `CONFIG_NBL_MAX_PEERS` of 8 or less.
+
 ## [0.5.3] - 2026-12-27
 
 ### Added

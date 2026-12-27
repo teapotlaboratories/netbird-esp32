@@ -599,7 +599,8 @@ The settings, all in the example's `sdkconfig.defaults`:
 - ESP32-S3 (`examples/basic/sdkconfig.defaults.esp32s3`, applied automatically for that target):
   PSRAM on (octal; switch to `CONFIG_SPIRAM_MODE_QUAD` for quad-PSRAM modules) with
   `CONFIG_SPIRAM_TRY_ALLOCATE_WIFI_LWIP=y`, so Wi-Fi and lwIP buffers leave internal RAM to TLS,
-  WireGuard and, on a routing peer, NAPT. Boards without PSRAM still boot. Also 64 peers, 128
+  WireGuard and, on a routing peer, NAPT. Boards without PSRAM still boot, but 64 peers do not fit
+  there and the tunnel never comes up: set `CONFIG_NBL_MAX_PEERS` to 8 or less. Also 64 peers, 128
   firewall entries and a 6 KB lwIP thread stack (forwarding as an exit node under load left only
   0.7 KB of 4 KB).
 - `CONFIG_EXAMPLE_WIFI_PS_NONE=y` (example option): Wi-Fi modem sleep delays every received
