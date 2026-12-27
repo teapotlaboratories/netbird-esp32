@@ -612,6 +612,10 @@ The settings, all in the example's `sdkconfig.defaults`:
   allocator, allocations above `CONFIG_SPIRAM_MALLOC_ALWAYSINTERNAL` go to PSRAM and each region
   is the other's fallback. Boards with PSRAM should set it too.
 
+- ESP32-S3: `CONFIG_ESP32S3_INSTRUCTION_CACHE_32KB=y` (the default is 16 KB). A forwarded packet runs
+  through dozens of functions in flash, more than 16 KB hold: with 32 KB an exit node over direct
+  connections went from 8.4 to 13.9 Mbit/s. Costs 16 KB of internal RAM.
+
 Before you raise the TCP window, raise two other settings with it:
 
 - `CONFIG_LWIP_TCP_RECVMBOX_SIZE` to at least window / 1440 + 2. lwIP drops segments that arrive

@@ -17,7 +17,7 @@ following third-party work. Each component keeps its own licence.
 
 ## wireguard-lwip
 
-Vendored from the commit above. `wireguardif.c`, `wireguardif.h` and `wireguard-platform.h` are modified;
+Vendored from the commit above. `crypto.h`, `wireguardif.c`, `wireguardif.h` and `wireguard-platform.h` are modified;
 `NBL-PATCH.diff` in the same directory is the exact diff against upstream. All other files are
 unmodified. The licence text is in `vendor/wireguard-lwip/LICENSE`:
 

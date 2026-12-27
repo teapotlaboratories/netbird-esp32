@@ -154,6 +154,11 @@ echo "== unit tests =="
 "$OUT/test_stun"
 "$CC" "${CFLAGS[@]}" -Werror "${SAN[@]}" test_ice.c "${STUN_SRCS[@]}" -o "$OUT/test_ice"
 "$OUT/test_ice"
+# the cipher against the vendored reference code (-w: that code has warnings, and is not ours)
+"$CC" "${CFLAGS[@]}" -Werror "${SAN[@]}" -c "$SRC/nbl_aead.c" -o "$OUT/nbl_aead.o"
+"$CC" "${CFLAGS[@]}" -w "${SAN[@]}" -I"$NL/vendor/wireguard-lwip" test_aead.c "$OUT/nbl_aead.o" "$NL/vendor/wireguard-lwip/crypto.c" \
+  "$NL"/vendor/wireguard-lwip/crypto/refc/{chacha20,chacha20poly1305,poly1305-donna}.c -o "$OUT/test_aead"
+"$OUT/test_aead"
 "$CC" "${CFLAGS[@]}" -Werror "${SAN[@]}" test_sso.c "$SRC/nbl_sso.c" -o "$OUT/test_sso"
 "$OUT/test_sso"
 "$CC" "${CFLAGS[@]}" -Werror "${SAN[@]}" "${PB[@]}" test_meta.c "$SRC/nbl_meta.c" "$NL/proto_gen/nbl_mgmt.pb.c" \

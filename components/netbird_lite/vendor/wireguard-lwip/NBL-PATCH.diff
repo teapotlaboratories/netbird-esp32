@@ -17,7 +17,24 @@ To reproduce the vendored copy, run "patch -p1 < NBL-PATCH.diff" in a copy of up
   - routes of other peers: nbl_wg_route_peer() picks the peer for a destination outside every
     allowed IP, nbl_wg_route_src_ok() accepts replies from a network routed through the peer
   - nbl_wg_rx_data() reports data packets (activity of lazy connections)
+  - crypto.h: transport and handshake AEAD from nbl_aead.c instead of crypto/refc
 
+diff -u a/crypto.h b/crypto.h
+--- a/crypto.h
++++ b/crypto.h
+@@ -22,8 +22,10 @@
+ 
+ // CHACHA20POLY1305 IMPLEMENTATION
+ #include "crypto/refc/chacha20poly1305.h"
+-#define wireguard_aead_encrypt(dst,src,srclen,ad,adlen,nonce,key) chacha20poly1305_encrypt(dst,src,srclen,ad,adlen,nonce,key)
+-#define wireguard_aead_decrypt(dst,src,srclen,ad,adlen,nonce,key) chacha20poly1305_decrypt(dst,src,srclen,ad,adlen,nonce,key)
++// NBL: nbl_aead.c, a faster implementation for 32-bit cores (tested against the one here)
++#include "nbl_aead.h"
++#define wireguard_aead_encrypt(dst,src,srclen,ad,adlen,nonce,key) nbl_aead_encrypt(dst,src,srclen,ad,adlen,nonce,key)
++#define wireguard_aead_decrypt(dst,src,srclen,ad,adlen,nonce,key) nbl_aead_decrypt(dst,src,srclen,ad,adlen,nonce,key)
+ #define wireguard_xaead_encrypt(dst,src,srclen,ad,adlen,nonce,key) xchacha20poly1305_encrypt(dst,src,srclen,ad,adlen,nonce,key)
+ #define wireguard_xaead_decrypt(dst,src,srclen,ad,adlen,nonce,key) xchacha20poly1305_decrypt(dst,src,srclen,ad,adlen,nonce,key)
+ 
 diff -u a/wireguardif.c b/wireguardif.c
 --- a/wireguardif.c
 +++ b/wireguardif.c

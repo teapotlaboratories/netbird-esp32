@@ -4,6 +4,16 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the project uses
 [Semantic Versioning](https://semver.org/).
 
+## [Unreleased]
+
+### Changed
+
+- Faster WireGuard encryption: ChaCha20-Poly1305 written for 32-bit CPUs (`nbl_aead.c`), its inner
+  loops in IRAM. On an ESP32-S3 51 instead of 71 cycles per byte; as an exit node over direct
+  connections 8.4 instead of 4.6 Mbit/s (240 MHz, `-O2`). The host tests compare it with the
+  previous code. No Espressif chip that ESP-IDF 5.4 supports has hardware for this cipher.
+- README Tuning: the ESP32-S3's 32 KB instruction cache.
+
 ## [0.5.3] - 2026-12-27
 
 ### Added

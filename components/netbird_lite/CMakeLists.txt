@@ -2,6 +2,7 @@
 idf_component_register(
     SRCS
         "src/nbl_acl.c"
+        "src/nbl_aead.c"
         "src/nbl_bundle.c"
         "src/nbl_ctrl.c"
         "src/nbl_croute.c"
