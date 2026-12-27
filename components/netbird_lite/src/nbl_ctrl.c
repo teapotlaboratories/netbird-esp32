@@ -3803,6 +3803,7 @@ static void tick(void)
 #endif
     nbl_wg_stats_t ws;
     nbl_wg_stats(&ws);
+    C.st.relay_rx_drop = ws.rx_bad;
     C.st.acl_pass = ws.acl_pass;
     C.st.acl_drop = ws.acl_drop;
     C.st.fwd_pass = ws.fwd_pass;

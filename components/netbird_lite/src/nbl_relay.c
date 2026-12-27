@@ -16,6 +16,7 @@
 #include <unistd.h>
 
 #include "esp_crt_bundle.h"
+#include "esp_heap_caps.h"
 #include "esp_log.h"
 #include "esp_random.h"
 #include "esp_timer.h"
@@ -45,7 +46,7 @@ static const char *TAG = "nbl_relay";
 #define WS_HDR_MAX 14 /* 2 + 8 (64-bit length) + 4 (mask) */
 #define HOST_CAP 128
 #define URL_CAP 160
-#define TXQ_DEPTH 24
+#define TXQ_DEPTH CONFIG_NBL_RELAY_TXQ
 #define TXQ_CTRL_RESERVE 4 /* slots only WireGuard handshake messages may use */
 #define TX_BUDGET 16                   /* packets sent per loop pass before RX gets its turn */
 /* Queued packets leave as consecutive WebSocket frames in one write of up to this many bytes
@@ -963,7 +964,9 @@ int nbl_relay_send(int conn, const uint8_t dst_id[NBL_RELAY_ID_LEN], const uint8
     conn_t *c = conn >= 0 && conn < NCONN ? &S.c[conn] : NULL;
     if (c && c->up && len <= MAX_MSG - 2 - NBL_RELAY_ID_LEN) {
         m.len = (uint16_t)(2 + NBL_RELAY_ID_LEN + len);
-        m.buf = malloc(m.len);
+        /* PSRAM first (plain malloc() if there is none): a full queue holds up to 1.4 KB per slot,
+         * which internal RAM could not spare */
+        m.buf = heap_caps_malloc_prefer(m.len, 2, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT, MALLOC_CAP_DEFAULT);
     }
     /* WireGuard handshake messages (initiation, response, cookie: types 1-3) keep every session
      * alive and are tiny: they go first and may use the last slots. When a slow relay path backs

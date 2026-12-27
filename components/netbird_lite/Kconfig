@@ -343,6 +343,18 @@ menu "netbird-lite"
             only while needed and costs a task (NBL_RELAY_STACK) plus about 27 KB of buffers and
             a TLS session.
 
+    config NBL_RELAY_TXQ
+        int "Relay send queue (packets)"
+        default 24
+        range 16 256
+        help
+            Packets that wait for a relay connection, for each connection. When it is full, further
+            packets are dropped (relay_qfull in nbl_status_t), which slows forwarded TCP
+            connections down; a longer queue drops less and delays more. As an exit node on an
+            ESP32-S3 with a 60 ms path to the relay, 64 instead of 24 raised one client's download
+            from 1.8 to 3.0 Mbit/s, and the ping while four clients downloaded from 0.3 to 2 s.
+            Up to 1.4 KB per waiting packet, in PSRAM if there is some.
+
     config NBL_RELAY_STACK
         int "Relay task stack size (bytes)"
         default 6144

@@ -4,6 +4,23 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the project uses
 [Semantic Versioning](https://semver.org/).
 
+## [0.5.3] - 2026-12-27
+
+### Added
+
+- `CONFIG_NBL_RELAY_TXQ`: length of the send queue of each relay connection, still 24 packets by
+  default. A longer one is faster for one client and slower to respond with several (see its help).
+- `nbl_status_t.relay_rx_drop`: received relay packets dropped before WireGuard.
+
+### Changed
+
+- Packets that wait for a relay connection are kept in PSRAM if there is some.
+
+### Fixed
+
+- README Tuning: a larger TCP window needs a larger `CONFIG_LWIP_TCP_RECVMBOX_SIZE`. The advice to
+  keep it at 16 made lwIP drop received segments, and uploads through an exit node collapsed.
+
 ## [0.5.2] - 2026-12-16
 
 ### Added
@@ -275,3 +292,4 @@ First public release. Developed by Insight-IT GmbH.
 [0.5.1]: https://github.com/teapotlaboratories/netbird-esp32/tree/v0.5.1
 
 [0.5.2]: https://github.com/teapotlaboratories/netbird-esp32/tree/v0.5.2
+[0.5.3]: https://github.com/teapotlaboratories/netbird-esp32/tree/v0.5.3

@@ -612,14 +612,18 @@ The settings, all in the example's `sdkconfig.defaults`:
   allocator, allocations above `CONFIG_SPIRAM_MALLOC_ALWAYSINTERNAL` go to PSRAM and each region
   is the other's fallback. Boards with PSRAM should set it too.
 
-Before you raise the TCP window: received Wi-Fi buffers stay with lwIP until the application
-reads the socket, one buffer per received segment however small. The receive queues bound how
-many: keep `CONFIG_LWIP_TCP_RECVMBOX_SIZE` plus `CONFIG_LWIP_TCPIP_RECVMBOX_SIZE` well below
-`CONFIG_ESP_WIFI_DYNAMIC_RX_BUFFER_NUM`. An ESP32-S3 with queues of 128 and 32 RX buffers (and a
-128 KB window) stopped receiving anything, not even ARP, under exit-node load until it
-restarted; with queues of 16 and 32, 256 RX buffers in PSRAM and a 128 KB window it ran without
-trouble. Over a relay path with a 370 ms round trip the larger window did not raise throughput,
-so the example keeps the window above.
+Before you raise the TCP window, raise two other settings with it:
+
+- `CONFIG_LWIP_TCP_RECVMBOX_SIZE` to at least window / 1440 + 2. lwIP drops segments that arrive
+  while a socket's queue is full, although the window allowed them, and the sender only recovers
+  after a timeout. With a 46 KB window and a queue of 16, uploads through an exit node fell from
+  2-3 to 0.09 Mbit/s (ESP32 in QEMU); with a queue of 64 they were back. An ESP32-S3 with a 128 KB
+  window and a queue of 16 showed the same (0.55 Mbit/s).
+- `CONFIG_ESP_WIFI_DYNAMIC_RX_BUFFER_NUM` well above `CONFIG_LWIP_TCP_RECVMBOX_SIZE` plus
+  `CONFIG_LWIP_TCPIP_RECVMBOX_SIZE`. Received Wi-Fi buffers stay with lwIP until the application
+  reads the socket, one per segment however small. An ESP32-S3 with queues of 128 and 32 RX buffers
+  (and a 128 KB window) stopped receiving anything, not even ARP, under exit-node load until it
+  restarted.
 
 ## Testing
 
