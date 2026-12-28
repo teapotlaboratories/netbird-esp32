@@ -12,6 +12,7 @@ All notable changes to this project are documented here. The format follows
   loops in IRAM. On an ESP32-S3 51 instead of 71 cycles per byte; as an exit node over direct
   connections 8.4 instead of 4.6 Mbit/s (240 MHz, `-O2`). The host tests compare it with the
   previous code. No Espressif chip that ESP-IDF 5.4 supports has hardware for this cipher.
+- Relay: outgoing WebSocket frames are masked a word at a time instead of byte by byte.
 - README Tuning: the ESP32-S3's 32 KB instruction cache.
 
 ### Fixed

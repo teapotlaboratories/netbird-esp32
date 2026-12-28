@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 #include "nbl_ws.h"
 
+#include <stdint.h>
 #include <string.h>
 
 void nbl_ws_init(nbl_ws_t *st, uint8_t *msg_buf, size_t msg_cap)
@@ -133,8 +134,26 @@ int nbl_ws_build(uint8_t opcode, const uint8_t *payload, size_t len, const uint8
     }
     memcpy(out + o, m, 4);
     o += 4;
-    for (size_t i = 0; i < len; i++) {
-        out[o + i] = payload[i] ^ m[i & 3];
+    /* Copied, then masked in place: whole aligned words, bytes only at both ends */
+    uint8_t *d = out + o;
+    if (len) {
+        memcpy(d, payload, len);
+    }
+    size_t i = 0;
+    for (; i < len && ((uintptr_t)(d + i) & 3); i++) {
+        d[i] ^= m[i & 3];
+    }
+    uint8_t rot[4] = {m[i & 3], m[(i + 1) & 3], m[(i + 2) & 3], m[(i + 3) & 3]};
+    uint32_t w;
+    memcpy(&w, rot, 4);
+    for (; i + 4 <= len; i += 4) {
+        uint32_t v, *a = __builtin_assume_aligned(d + i, 4);
+        memcpy(&v, a, 4);
+        v ^= w;
+        memcpy(a, &v, 4);
+    }
+    for (; i < len; i++) {
+        d[i] ^= m[i & 3];
     }
     return (int)(o + len);
 }

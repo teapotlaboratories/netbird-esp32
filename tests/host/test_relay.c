@@ -275,6 +275,21 @@ static void test_build(void)
         CHECK(nbl_ws_next(&st, srv, hl + L, &ev) == (int)(hl + L) && ev.type == NBL_WS_DATA && ev.len == L &&
               !memcmp(ev.data, pay, L));
     }
+    /* word-wise masking: every alignment of input and output against the byte-wise definition,
+     * and nothing written past the frame */
+    for (int ao = 0; ao < 4; ao++) {
+        for (int ai = 0; ai < 4; ai++) {
+            for (int L = 0; L < 150; L++) {
+                memset(out, 0xa5, 200);
+                int n = nbl_ws_build(NBL_WS_OP_BINARY, pay + ai, (size_t)L, mask, out + ao, 160);
+                int hl = L < 126 ? 6 : 8, bad = n != hl + L || out[ao + n] != 0xa5;
+                for (int i = 0; i < L; i++) {
+                    bad |= out[ao + hl + i] != (uint8_t)(pay[ai + i] ^ mask[i & 3]);
+                }
+                CHECK(!bad);
+            }
+        }
+    }
     /* the TX buffer in nbl_relay.c (14 + NBL_R_MAX_MSG) holds the largest message; one byte
      * less is too small */
     CHECK(nbl_ws_build(NBL_WS_OP_BINARY, pay, NBL_R_MAX_MSG, mask, out, 8 + NBL_R_MAX_MSG) == 8 + NBL_R_MAX_MSG);
