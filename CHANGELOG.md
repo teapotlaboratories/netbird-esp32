@@ -6,6 +6,8 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.5.4] - 2026-12-29
+
 ### Changed
 
 - Faster WireGuard encryption: ChaCha20-Poly1305 written for 32-bit CPUs (`nbl_aead.c`), its inner
@@ -309,3 +311,4 @@ First public release. Developed by Insight-IT GmbH.
 
 [0.5.2]: https://github.com/teapotlaboratories/netbird-esp32/tree/v0.5.2
 [0.5.3]: https://github.com/teapotlaboratories/netbird-esp32/tree/v0.5.3
+[0.5.4]: https://github.com/teapotlaboratories/netbird-esp32/tree/v0.5.4
